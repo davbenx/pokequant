@@ -15,6 +15,8 @@ TRIALS = [
     # (data, script, descrizione)
     ("2026-12-03", "scripts/strategy_realism_review.py", "singole: 60 EUR / 6m / 1 copia (non superato)"),
     ("2026-12-03", "scripts/raw_singles_factor_test.py", "singole raw: fattore scarsita' sul pannello ungraded"),
+    ("2026-12-03", "scripts/sealed_defensive_exit_test.py", "box: compra e tieni con uscita difensiva sul momentum"),
+    ("2026-12-03", "scripts/sealed_point_in_time_test.py", "box: BH_CAP vs PROD su universo point-in-time"),
 ]
 
 

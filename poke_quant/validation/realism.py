@@ -38,6 +38,23 @@ def lo_adjusted_sharpe(monthly_returns: pd.Series, rf_annual: float = 0.0, perio
     return float(sr1 * periods / np.sqrt(denom))
 
 
+def invested_returns(nav_history: pd.DataFrame) -> pd.Series:
+    """Rendimenti mensili sul capitale INVESTITO (vedi deployed_capital_stats).
+    Accetta la colonna "inventory_value" (Backtester) o "portfolio_value"
+    (nav_history serializzato in data_cache)."""
+    h = nav_history
+    col = "inventory_value" if "inventory_value" in h else "portfolio_value"
+    if h is None or h.empty or col not in h or "cash" not in h or len(h) < 3:
+        return pd.Series(dtype=float)
+    # Denominatore = inventario a inizio mese + acquisti del mese (uscita di
+    # cassa). Dividere solo per l'inventario a inizio mese produceva rendimenti
+    # < -100% (CAGR nan) nei mesi di acquisto partendo da cassa: i costi
+    # d'acquisto colpiscono il NAV mentre l'inventario iniziale e' ~0.
+    base = h[col].shift(1) + (h["cash"].shift(1) - h["cash"]).clip(lower=0.0)
+    mask = base > 1.0
+    return (h["nav"].diff()[mask] / base[mask]).replace([np.inf, -np.inf], np.nan).dropna()
+
+
 def deployed_capital_stats(nav_history: pd.DataFrame, periods: int = 12) -> Dict[str, float]:
     """Rendimento sul capitale investito (non sul NAV) e capacita'.
 
@@ -50,16 +67,7 @@ def deployed_capital_stats(nav_history: pd.DataFrame, periods: int = 12) -> Dict
     if h is None or h.empty or "inventory_value" not in h or "cash" not in h or len(h) < 3:
         return {"avg_invested_eur": 0.0, "avg_invested_pct": 0.0, "invested_cagr": float("nan"),
                 "invested_sharpe": float("nan"), "invested_sharpe_lo": float("nan"), "months_invested": 0}
-    # Denominatore = inventario a inizio mese + acquisti del mese (uscita di
-    # cassa). Dividere solo per l'inventario a inizio mese produceva rendimenti
-    # < -100% (CAGR nan) nei mesi di acquisto partendo da cassa: i costi
-    # d'acquisto colpiscono il NAV mentre l'inventario iniziale e' ~0.
-    inv_prev = h["inventory_value"].shift(1)
-    purchases = (h["cash"].shift(1) - h["cash"]).clip(lower=0.0)
-    base = inv_prev + purchases
-    dnav = h["nav"].diff()
-    mask = base > 1.0
-    r = (dnav[mask] / base[mask]).replace([np.inf, -np.inf], np.nan).dropna()
+    r = invested_returns(h)
     cagr = float(np.prod(1 + r) ** (periods / len(r)) - 1) if len(r) else float("nan")
     shp = float(r.mean() / r.std(ddof=1) * np.sqrt(periods)) if len(r) > 2 and r.std(ddof=1) > 0 else float("nan")
     return {
