@@ -37,7 +37,7 @@ from poke_quant.data.price_fetcher import fetch_pricecharting_cover_image_url
 from scripts.generate_monthly_signal import compute_signal_rows, MODERN_ERA_CUTOFF
 from scripts.generate_singles_signal import (
     compute_singles_signal_rows, compute_singles_alternative_rows, compute_singles_avoid_rows,
-    PRODUCTION_PARAMS as SINGLES_PROD_PARAMS, DAC7_SINGLES_PARAMS
+    PRODUCTION_PARAMS as SINGLES_PROD_PARAMS, DAC7_SINGLES_PARAMS, PRODUCTION_BACKTEST_PARAMS
 )
 
 DATA_CACHE_DIR = Path(__file__).resolve().parent.parent / "data_cache"
@@ -296,7 +296,7 @@ def main():
     singles_ids = liquid_singles_ids(metadata, prices_singles)
     meta_singles_sub = {k: metadata[k] for k in singles_ids}
     prices_singles_sub = prices_singles[singles_ids]
-    strat_singles_prod = ScarcityValueFactorStrategy(**SINGLES_PROD_PARAMS)
+    strat_singles_prod = ScarcityValueFactorStrategy(**PRODUCTION_BACKTEST_PARAMS)
     bt_singles_prod = Backtester(strat_singles_prod, prices_singles_sub, meta_singles_sub, initial_cash=10000.0, platform="cardmarket",
                                  apply_liquidity_slippage=True, apply_holding_cost=True, apply_buy_side_shipping=True)
     res_singles_prod = bt_singles_prod.run()
@@ -304,7 +304,7 @@ def main():
     print(f"   Backtest Singole PROD completato: Sharpe {res_singles_prod.sharpe:.2f}, CAGR +{res_singles_prod.cagr*100:.1f}%, Trades {res_singles_prod.total_trades}")
 
     # Backtest Singole DAC7
-    strat_singles_dac7 = ScarcityValueFactorStrategy(**DAC7_SINGLES_PARAMS)
+    strat_singles_dac7 = ScarcityValueFactorStrategy(**PRODUCTION_BACKTEST_PARAMS)
     bt_singles_dac7 = Backtester(strat_singles_dac7, prices_singles_sub, meta_singles_sub, initial_cash=10000.0, platform="cardmarket",
                                  apply_liquidity_slippage=True, apply_holding_cost=True, apply_buy_side_shipping=True)
     res_singles_dac7 = bt_singles_dac7.run()

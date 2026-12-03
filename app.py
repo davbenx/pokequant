@@ -64,7 +64,7 @@ from poke_quant.config import estimate_usa_import_landed_cost, IMPORT_FROM_USA
 from scripts.generate_singles_signal import (
     compute_singles_signal_rows, compute_singles_avoid_rows, compute_singles_alternative_rows,
     filter_singles_rows, _set_label,
-    PRODUCTION_PARAMS as SINGLES_PARAMS, DAC7_SINGLES_PARAMS,
+    PRODUCTION_PARAMS as SINGLES_PARAMS, DAC7_SINGLES_PARAMS, PRODUCTION_BACKTEST_PARAMS,
 )
 from poke_quant.slabs.grading_multipliers import (
     Era,
@@ -509,7 +509,7 @@ def get_singles_backtest_results(mode: str = "production"):
     singles_ids = liquid_singles_ids(metadata, prices_full)
     meta_sub = {k: v for k, v in metadata.items() if k in singles_ids}
     prices_sub = prices_full[singles_ids]
-    strat = ScarcityValueFactorStrategy(**params)
+    strat = ScarcityValueFactorStrategy(**dict(params, max_quantity_per_trade=PRODUCTION_BACKTEST_PARAMS["max_quantity_per_trade"]))
     bt = Backtester(strat, prices_sub, meta_sub, initial_cash=10000.0, platform="cardmarket",
                      apply_liquidity_slippage=True, apply_holding_cost=True, apply_buy_side_shipping=True)
     res = bt.run()

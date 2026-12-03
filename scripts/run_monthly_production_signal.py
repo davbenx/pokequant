@@ -140,7 +140,7 @@ def build_message(stale_ids: frozenset = frozenset(), stale_note: str = "") -> s
     if stale_note:
         lines.append(stale_note)
 
-    lines.append(f"\n— BOX SIGILLATI — TS Momentum (universo: {n_universe_sealed}, DSR 0,778) —")
+    lines.append(f"\n— BOX SIGILLATI — TS Momentum (universo: {n_universe_sealed}, DSR 0,67: sotto la soglia 0,90) —")
     n_buy = sum(1 for r in sealed_rows if r["signal"] == "BUY/HOLD")
     n_verify = sum(1 for r in sealed_rows if "VERIFICARE" in r["signal"])
     lines.append(f"BUY/HOLD: {n_buy} | AVOID/SELL: {len(sealed_rows) - n_buy - n_verify} | Da verificare: {n_verify}")
@@ -149,7 +149,9 @@ def build_message(stale_ids: frozenset = frozenset(), stale_note: str = "") -> s
         for r in sealed_rows if r["signal"] == "BUY/HOLD"
     ]))
 
-    lines.append(f"\n— SINGOLE (Grade 9) — Fattore Scarsità (DSR 0,980) — segnale {singles_date.strftime('%Y-%m')} —")
+    lines.append(f"\n— SINGOLE (Grade 9) — Fattore Scarsità — segnale {singles_date.strftime('%Y-%m')} —")
+    lines.append("⚠️ SPERIMENTALE: con 1-2 slab per acquisto (realistico) il backtest non e' validato "
+                 "(DSR 0,06, scripts/strategy_realism_review.py). Solo osservazione/paper trading.")
     lines.append(f"BUY (fresco, <=3 mesi nel quantile): {len(singles_buy_rows)} | AVOID (sopravvalutate): {len(singles_avoid_rows)}")
     lines.extend(_capped([
         f"  🟢 {mark(r)}{r['name']}: sconto {r['discount_pct']:+.0f}% @ {r['current_price_eur']:.2f}€"
