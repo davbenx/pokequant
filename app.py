@@ -42,6 +42,25 @@ from plotly.subplots import make_subplots
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+
+def _drop_stale_local_modules() -> None:
+    """Streamlit riesegue app.py a ogni deploy ma tiene in memoria i moduli gia'
+    importati: dopo il merge di PR #5 Streamlit Cloud ha rieseguito il nuovo
+    app.py con il vecchio position_sizing (ImportError su
+    invested_capital_split, 2026-12-03). Se un .py locale e' cambiato
+    dall'ultima esecuzione, scarta i moduli poke_quant/scripts cosi' vengono
+    reimportati dal disco. Costo: uno stat per file a ogni rerun."""
+    root = Path(__file__).resolve().parent
+    files = list((root / "poke_quant").rglob("*.py")) + list((root / "scripts").glob("*.py"))
+    fingerprint = max((f.stat().st_mtime_ns for f in files), default=0)
+    if getattr(sys, "_pokequant_code_fingerprint", None) != fingerprint:
+        for name in [m for m in sys.modules if m.split(".")[0] in ("poke_quant", "scripts")]:
+            del sys.modules[name]
+        sys._pokequant_code_fingerprint = fingerprint
+
+
+_drop_stale_local_modules()
+
 from poke_quant.data.storage import load_price_matrix, load_metadata
 from poke_quant.data.cardmarket_bridge import get_cardmarket_deep_link
 from poke_quant.engine.backtester import Backtester
