@@ -24,6 +24,24 @@ Criterio "CANDIDATO migliore di PROD" (tutti):
   n_trials() del registro.
 Lettura del "valore del momentum": PROD contro BH_CAP sulle stesse metriche
 (non e' un trial di selezione).
+
+ESITO (eseguito 2026-12-03 sui dati di main al 2026-09, aggiunto DOPO l'esecuzione):
+  PROD       Sharpe 1.27 | Lo 0.67 | CAGR +23.9% | MaxDD -10.5% | H1 0.36 H2 1.85 | DSR(90) 0.667
+  BH_CAP     Sharpe 1.42 | Lo 0.91 | CAGR +28.1% | MaxDD -12.2% | H1 0.65 H2 2.09 | DSR(90) 0.773
+  CANDIDATO  Sharpe 1.24 | Lo 0.71 | CAGR +26.6% | MaxDD -12.2% | H1 0.20 H2 2.09 | DSR(90) 0.648
+  -> criterio pre-registrato CANDIDATO > PROD: SI (di poco).
+  Robustezza (20 ordini casuali dell'universo: BH_CAP compra i primi ~8 box in
+  ordine di metadata, scelta arbitraria; CAGR al netto della liquidazione
+  finale: fee 5% + slippage 2% + 10 EUR/box sulle posizioni aperte):
+    PROD       Sharpe Lo 0.67 | CAGR netto +22.2% | MaxDD -10.5%
+    BH_CAP     Sharpe Lo 0.88 [p10 0.86, p90 0.93] | CAGR netto +24.4% [+22.5%, +27.6%] | MaxDD -11.7%
+    CANDIDATO  Sharpe Lo 0.68 [0.64, 0.73] | CAGR netto +22.6% | MaxDD -11.6%
+    BH_CAP batte PROD in Sharpe Lo nel 100% degli ordini; CANDIDATO nel 65%.
+  LETTURA: con dimensionamento equo il momentum NON aggiunge rendimento
+  aggiustato per il rischio rispetto al compra e tieni sullo stesso universo;
+  riduce il MaxDD di ~1-2 punti. Limiti: campione 2021-2026 quasi tutto
+  rialzista per i box, universo liquido scelto con l'intera storia (bias a
+  favore di chi tiene tutto), capitale fisso 10k senza nuovi versamenti.
 """
 
 import sys
