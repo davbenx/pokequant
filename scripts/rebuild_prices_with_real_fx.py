@@ -12,6 +12,8 @@ la conversione valutaria applicata ai dati già raccolti.
 Stampa un confronto vecchio-vs-nuovo sull'ultimo mese per quantificare l'impatto.
 """
 
+import datetime
+import json
 import sys
 from pathlib import Path
 import pandas as pd
@@ -21,6 +23,34 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from poke_quant.data.storage import load_metadata, load_price_matrix, save_price_matrix, ensure_cache_dir
 from poke_quant.data.price_fetcher import fetch_pricecharting_series
 from poke_quant.data.fx_rates import load_eur_usd_series
+
+ROOT = Path(__file__).resolve().parent.parent
+REFRESH_REPORT_PATH = ROOT / "data_cache" / "price_refresh_report.json"
+# Oltre questa quota di asset non aggiornati la run e' considerata fallita:
+# il segnale verrebbe calcolato su una parte troppo ampia di prezzi vecchi.
+MAX_STALE_FRACTION = 0.20
+
+
+def write_refresh_report(attempted: int, failed_ids: list, early_stop: bool) -> dict:
+    """Salva l'elenco degli asset NON aggiornati in questa run.
+
+    Per quegli asset resta in cache lo storico precedente (e per i sealed il
+    ffill lo estende al mese corrente): senza questo report il prezzo vecchio
+    sembrerebbe fresco. Letto da run_monthly_production_signal.py per marcarli
+    nel messaggio e per decidere se la run va considerata fallita.
+    """
+    report = {
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "attempted": attempted,
+        "updated": attempted - len(failed_ids),
+        "failed": len(failed_ids),
+        "stale_fraction": round(len(failed_ids) / attempted, 4) if attempted else 0.0,
+        "early_stop": early_stop,
+        "failed_item_ids": sorted(failed_ids),
+    }
+    REFRESH_REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    REFRESH_REPORT_PATH.write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
+    return report
 
 
 def main():
@@ -47,6 +77,10 @@ def main():
     print(f"Aggiornamento serie prezzi per {len(metadata)} asset censiti...")
     n_updated = 0
     consecutive_failures = 0
+    failed_ids = []
+    early_stop = False
+    processed = set()
+    fetchable = [(i, inf) for i, inf in metadata.items() if inf.get("game_slug") and inf.get("item_slug")]
 
     for idx, (item_id, info) in enumerate(metadata.items(), 1):
         game_slug, item_slug = info.get("game_slug"), info.get("item_slug")
@@ -58,19 +92,21 @@ def main():
         if consecutive_failures >= 15:
             print(f"  [ATTENZIONE] Rilevati {consecutive_failures} fallimenti consecutivi di rete (Cloudflare/Rate Limit). "
                   f"Stop fetch anticipato: mantengo i dati in cache per gli asset rimanenti.")
+            early_stop = True
+            failed_ids.extend(i for i, _ in fetchable if i not in processed)
             break
 
+        processed.add(item_id)
+
+        # fetch_pricecharting_series ritenta gia' da solo i 429/5xx con backoff.
         try:
             result = fetch_pricecharting_series(game_slug, item_slug, eur_usd_series=eur_usd)
-            if not result:
-                import time
-                time.sleep(1)
-                result = fetch_pricecharting_series(game_slug, item_slug, eur_usd_series=eur_usd)
-        except Exception as e:
+        except Exception:
             result = None
 
         if not result:
             consecutive_failures += 1
+            failed_ids.append(item_id)
             continue
 
         consecutive_failures = 0
@@ -104,6 +140,10 @@ def main():
     else:
         new_raw_singles_df = old_raw_singles_df
 
+    report = write_refresh_report(len(fetchable), failed_ids, early_stop)
+    print(f"\nAsset non aggiornati in questa run: {report['failed']}/{report['attempted']} "
+          f"({report['stale_fraction']:.1%}){' - STOP ANTICIPATO' if early_stop else ''} -> {REFRESH_REPORT_PATH.name}")
+
     print(f"\nAggiornato historical_prices.csv: {new_combined_df.shape[0]} mesi x {new_combined_df.shape[1]} asset")
     if new_grade9_df is not None:
         print(f"Aggiornato graded_singles_grade9.csv: {new_grade9_df.shape[0]} mesi x {new_grade9_df.shape[1]} carte")
@@ -120,7 +160,12 @@ def main():
                 print(f"\nImpatto sul prezzo dell'ultimo mese ({last_date.strftime('%Y-%m')}):")
                 print(f"  Delta minimo:  {deltas.iloc[0]:+.2f}% ({deltas.index[0]})")
                 print(f"  Delta mediano: {deltas.median():+.2f}%")
-            print(f"  Delta massimo: {deltas.iloc[-1]:+.2f}% ({deltas.index[-1]})")
+                print(f"  Delta massimo: {deltas.iloc[-1]:+.2f}% ({deltas.index[-1]})")
+
+    if early_stop or report["stale_fraction"] > MAX_STALE_FRACTION:
+        print(f"[ERRORE] Troppi asset non aggiornati ({report['stale_fraction']:.1%}, soglia {MAX_STALE_FRACTION:.0%}"
+              f"{', stop anticipato' if early_stop else ''}): segnale non affidabile.")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

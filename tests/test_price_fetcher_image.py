@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from poke_quant.data.price_fetcher import fetch_pricecharting_cover_image_url
@@ -87,3 +89,34 @@ def test_gives_up_after_repeated_429_without_crashing():
          patch("poke_quant.data.price_fetcher.time.sleep"):
         url = fetch_pricecharting_cover_image_url("pokemon-some-set", "booster-box")
     assert url is None
+
+
+# --- 2026-12-03: backoff sui 429/5xx per le serie prezzi ------------------------
+
+from poke_quant.data import price_fetcher as _pf
+
+
+def test_get_with_backoff_recovers_from_429_respecting_retry_after():
+    responses = [_make_response(429, headers={"Retry-After": "7"}), _make_response(200, text="ok")]
+    with patch("poke_quant.data.price_fetcher.requests.get", side_effect=responses), \
+         patch("poke_quant.data.price_fetcher.time.sleep") as sleep:
+        resp = _pf.get_with_backoff("https://example.invalid/x")
+    assert resp.text == "ok"
+    sleep.assert_called_once_with(7.0)
+
+
+def test_get_with_backoff_exponential_on_5xx_then_raises():
+    with patch("poke_quant.data.price_fetcher.requests.get", return_value=_make_response(503)), \
+         patch("poke_quant.data.price_fetcher.time.sleep") as sleep:
+        with pytest.raises(Exception):
+            _pf.get_with_backoff("https://example.invalid/x", max_attempts=3, base_wait_s=5.0)
+    assert [c.args[0] for c in sleep.call_args_list] == [5.0, 10.0]
+
+
+def test_get_with_backoff_does_not_retry_404():
+    with patch("poke_quant.data.price_fetcher.requests.get", return_value=_make_response(404)) as get, \
+         patch("poke_quant.data.price_fetcher.time.sleep") as sleep:
+        with pytest.raises(Exception):
+            _pf.get_with_backoff("https://example.invalid/x")
+    assert get.call_count == 1
+    sleep.assert_not_called()

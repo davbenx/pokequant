@@ -43,6 +43,50 @@ HEADERS = {
 
 logger = logging.getLogger(__name__)
 
+# Codici HTTP transitori su cui ha senso ritentare (rate limit / errori lato server).
+_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
+def _retry_after_seconds(resp: Optional[requests.Response], default_s: float, cap_s: float = 30.0) -> float:
+    """Legge Retry-After (solo forma in secondi; la forma HTTP-date ricade sul default)."""
+    raw = resp.headers.get("Retry-After") if resp is not None else None
+    try:
+        return max(0.0, min(float(raw), cap_s)) if raw is not None else default_s
+    except (TypeError, ValueError):
+        return default_s
+
+
+def get_with_backoff(url: str, timeout: float = 15, max_attempts: int = 4, base_wait_s: float = 5.0,
+                     **kwargs) -> requests.Response:
+    """GET con backoff esponenziale sui soli errori transitori (429/5xx/timeout/connessione).
+
+    BUG TROVATO (workflow mensile, run 47089851089, 2026-12-03): ogni 429 di
+    PriceCharting diventava subito un fetch fallito (un solo ritentativo dopo 1s,
+    di fatto sempre dentro la stessa finestra di rate limit) - ~250 asset su
+    3.818 non aggiornati e ~2.700 righe di errore. Ora: attese 5s/10s/20s (o il
+    Retry-After del server, max 30s). Un 404 o un altro 4xx non viene ritentato.
+    Solleva l'ultima eccezione se tutti i tentativi falliscono.
+    """
+    last_exc: Optional[Exception] = None
+    for attempt in range(max_attempts):
+        resp = None
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=timeout, **kwargs)
+            if resp.status_code not in _RETRYABLE_STATUS:
+                resp.raise_for_status()
+                return resp
+            resp.raise_for_status()  # 429/5xx -> HTTPError, ritentato sotto
+        except requests.exceptions.HTTPError as e:
+            if resp is None or resp.status_code not in _RETRYABLE_STATUS:
+                raise
+            last_exc = e
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            last_exc = e
+        if attempt < max_attempts - 1:
+            time.sleep(_retry_after_seconds(resp, base_wait_s * (2 ** attempt)))
+    assert last_exc is not None
+    raise last_exc
+
 
 def fetch_pricecharting_cover_image_url(game_slug: str, item_slug: str) -> Optional[str]:
     """Scarica l'URL dell'immagine di copertina reale del prodotto da PriceCharting
@@ -478,8 +522,7 @@ def fetch_pricecharting_series(
     """
     url = f"https://www.pricecharting.com/game/{game_slug}/{item_slug}"
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=15)
-        resp.raise_for_status()
+        resp = get_with_backoff(url, timeout=15)
     except Exception as e:
         logger.warning(f"Impossibile scaricare {url}: {e}")
         return {}
