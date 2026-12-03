@@ -31,6 +31,27 @@ B) BOX — TS Momentum di produzione contro il benchmark equal-weight
 
 Diagnostica aggiuntiva: la configurazione singole di produzione con tetto
 nessuno (numero oggi in dashboard), 1 e 2 copie.
+
+ESITO (eseguito 2026-12-03 sui dati di main al 2026-09, aggiunto DOPO l'esecuzione):
+A) SINGOLE
+  produzione, nessun tetto (dashboard)  Sharpe  2.44 CAGR +61.6% qty media 74.1 DSR 0.996
+  produzione, 2 copie                   Sharpe  0.38 CAGR  +4.6%  H1 -0.66        DSR 0.055
+  produzione, 1 copia                   Sharpe -0.62 CAGR  +1.3%  H1 -1.63        DSR 0.000
+  CANDIDATO (60 EUR, 6m, 1 copia)       Sharpe -0.09 CAGR  +2.8%  H1 -1.91 H2 1.45 DSR 0.003
+  -> NON SUPERATO. Nessun vicino della griglia supera la soglia (migliore:
+     100 EUR / 3m, Sharpe 0.50, DSR 0.097, H1 negativo in TUTTE le 9 celle).
+  Nota: con 1 copia il capitale investito e' ~10-20% del NAV, il resto e'
+  cassa; Sharpe/CAGR del NAV misurano soprattutto la cassa. Il fattore e'
+  reale al lordo (regge ingresso a t+1/t+2 e il campione random_control) ma
+  NON e' catturabile sulle slab con quantita' realistiche.
+B) BOX (46 box, stessi costi)
+  TS Momentum 12m (produzione)          Sharpe 1.27 CAGR +23.9% MaxDD -10.5% H1 0.36 H2 1.85 DSR 0.670
+  Equal-weight buy&hold (benchmark)     Sharpe 0.67 CAGR +17.1% MaxDD -22.4% H1 -0.24 H2 1.71 DSR 0.181
+  -> nel motore con costi il momentum batte il buy&hold soprattutto evitando
+     il drawdown 2021-22 (H1). Attenzione: questo benchmark compra ogni box
+     all'ingresso e non ribilancia mai (molto capitale nei primi box, comprati
+     al picco 2021); un confronto lordo con ribilanciamento mensile EW dava
+     invece buy&hold >= momentum. Evidenza mista; DSR 0.67 resta sotto 0.90.
 """
 
 import sys
