@@ -55,3 +55,43 @@ def test_early_stop_counts_all_unprocessed_items_as_stale(monkeypatch, tmp_path)
     rep = json.loads((tmp_path / "report.json").read_text())
     assert rep["early_stop"] is True
     assert rep["failed"] == 40 and len(set(rep["failed_item_ids"])) == 40
+
+
+# --- singole non aggiornate: ultimo prezzo riportato di 1 solo mese ----------------
+
+def test_carry_forward_only_last_row_and_only_one_month():
+    idx = pd.to_datetime(["2026-09-01", "2026-10-01", "2026-11-01", "2026-12-01"])
+    df = pd.DataFrame({
+        "stale": [1.0, None, 3.0, None],      # buco storico interno: NON va toccato
+        "two_months": [1.0, 2.0, None, None],  # manca da 2 mesi: NON si inventa
+        "was_stale": [1.0, 2.0, 3.0, None],    # gia' non aggiornato la run scorsa
+        "fresh": [1.0, 2.0, 3.0, 4.0],
+    }, index=idx)
+    carried = rb.carry_forward_last_month(df, ["stale", "two_months", "was_stale", "fresh"],
+                                          previously_failed=frozenset({"was_stale"}))
+    assert carried == ["stale"]
+    assert df.at[idx[-1], "stale"] == 3.0
+    assert pd.isna(df.at[idx[1], "stale"])
+    assert pd.isna(df.at[idx[-1], "two_months"])
+    assert pd.isna(df.at[idx[-1], "was_stale"])
+    assert df.at[idx[-1], "fresh"] == 4.0
+
+
+def test_rebuild_carries_failed_single_into_current_month(monkeypatch, tmp_path):
+    meta = {"ok": {"game_slug": "g", "item_slug": "ok", "type": "single"},
+            "ko": {"game_slug": "g", "item_slug": "ko", "type": "single"}}
+    old_idx = pd.to_datetime(["2026-10-01", "2026-11-01"])
+    old = pd.DataFrame({"ok": [1.0, 2.0], "ko": [5.0, 6.0]}, index=old_idx)
+    fresh = pd.Series([1.0, 2.0, 3.0], index=pd.to_datetime(["2026-10-01", "2026-11-01", "2026-12-01"]))
+    monkeypatch.setattr(rb, "load_metadata", lambda: meta)
+    monkeypatch.setattr(rb, "load_eur_usd_series", lambda: pd.Series([1.1], index=old_idx[:1]))
+    monkeypatch.setattr(rb, "load_price_matrix", lambda name="historical_prices.csv": old.copy())
+    saved = {}
+    monkeypatch.setattr(rb, "save_price_matrix", lambda df, name: saved.__setitem__(name, df))
+    monkeypatch.setattr(rb, "fetch_pricecharting_series",
+                        lambda g, s, eur_usd_series=None: {} if s == "ko" else {"raw": fresh, "graded": fresh})
+    monkeypatch.setattr(rb, "REFRESH_REPORT_PATH", tmp_path / "report.json")
+    with pytest.raises(SystemExit):  # 1/2 = 50% non aggiornati: oltre soglia, ma il pannello e' scritto
+        rb.main()
+    g9 = saved["historical_prices_graded_singles_grade9.csv"]
+    assert g9.at[pd.Timestamp("2026-12-01"), "ko"] == 6.0
