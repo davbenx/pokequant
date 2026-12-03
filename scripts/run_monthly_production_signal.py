@@ -47,6 +47,8 @@ NON verifica liquidità reale. Il messaggio lo ripete esplicitamente ogni volta,
 apposta, perché è il gate che manca ancora.
 """
 
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -63,13 +65,36 @@ ROOT = Path(__file__).resolve().parent.parent
 MAX_LINES_PER_LIST = 15
 
 
+REFRESH_REPORT_PATH = ROOT / "data_cache" / "price_refresh_report.json"
+
+
+def gh_annotation(level: str, message: str) -> None:
+    """Annotazione visibile nel riepilogo della GitHub Action (no-op in locale)."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::{level}::{message}", flush=True)
+
+
 def run_step(description: str, args: list) -> bool:
-    print(f"\n--- {description} ---")
+    print(f"\n--- {description} ---", flush=True)
     result = subprocess.run([sys.executable] + args, cwd=str(ROOT))
     if result.returncode != 0:
-        print(f"[ATTENZIONE] step fallito: {description} (codice {result.returncode})")
+        print(f"[ATTENZIONE] step fallito: {description} (codice {result.returncode})", flush=True)
         return False
     return True
+
+
+def load_refresh_report() -> dict:
+    try:
+        return json.loads(REFRESH_REPORT_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _stale_note(report: dict) -> str:
+    if not report or not report.get("failed"):
+        return ""
+    return (f"⏳ Prezzi non aggiornati questo mese: {report['failed']}/{report['attempted']} asset "
+            f"({report['stale_fraction']:.1%}) - per questi resta l'ultimo prezzo noto, marcati con ⏳.")
 
 
 def _capped(lines: list) -> list:
@@ -78,18 +103,29 @@ def _capped(lines: list) -> list:
     return lines
 
 
-def _prepend_failure_warning(message: str, failed_steps: list) -> str:
-    if not failed_steps:
+def _prepend_failure_warning(message: str, failed_steps: list, failed_optional: list = ()) -> str:
+    parts = []
+    if failed_steps:
+        parts.append(
+            f"🚨 ATTENZIONE: {len(failed_steps)} step falliti in questa run "
+            f"(dati sottostanti potenzialmente non aggiornati):\n"
+            + "\n".join(f"  - {s}" for s in failed_steps)
+        )
+    if failed_optional:
+        parts.append(
+            "ℹ️ Scoperta nuovi asset non completata (fonte esterna non disponibile, si riprova il mese prossimo; "
+            "prezzi e segnali sugli asset gia' censiti NON sono impattati):\n"
+            + "\n".join(f"  - {s}" for s in failed_optional)
+        )
+    if not parts:
         return message
-    warning = (
-        f"🚨 ATTENZIONE: {len(failed_steps)} step falliti in questa run "
-        f"(dati sottostanti potenzialmente non aggiornati):\n"
-        + "\n".join(f"  - {s}" for s in failed_steps)
-    )
-    return warning + "\n\n" + message
+    return "\n\n".join(parts) + "\n\n" + message
 
 
-def build_message() -> str:
+def build_message(stale_ids: frozenset = frozenset(), stale_note: str = "") -> str:
+    def mark(r: dict) -> str:
+        return "⏳ " if r.get("item_id") in stale_ids else ""
+
     metadata = load_metadata()
     prices_full = load_price_matrix()
     n_universe_sealed = len(liquid_sealed_ids(metadata, prices_full))
@@ -101,26 +137,28 @@ def build_message() -> str:
     lines = []
     lines.append(f"📊 PokeQuant — Segnale mensile {sealed_date.strftime('%Y-%m')}")
     lines.append("⚠️ Nessuna verifica di liquidità reale: controllare disponibilità/prezzo prima di agire.")
+    if stale_note:
+        lines.append(stale_note)
 
     lines.append(f"\n— BOX SIGILLATI — TS Momentum (universo: {n_universe_sealed}, DSR 0,778) —")
     n_buy = sum(1 for r in sealed_rows if r["signal"] == "BUY/HOLD")
     n_verify = sum(1 for r in sealed_rows if "VERIFICARE" in r["signal"])
     lines.append(f"BUY/HOLD: {n_buy} | AVOID/SELL: {len(sealed_rows) - n_buy - n_verify} | Da verificare: {n_verify}")
     lines.extend(_capped([
-        f"  🟢 {r['name']}: {r['trailing_12m_return_pct']:+.0f}% @ {r['current_price_eur']:.0f}€"
+        f"  🟢 {mark(r)}{r['name']}: {r['trailing_12m_return_pct']:+.0f}% @ {r['current_price_eur']:.0f}€"
         for r in sealed_rows if r["signal"] == "BUY/HOLD"
     ]))
 
     lines.append(f"\n— SINGOLE (Grade 9) — Fattore Scarsità (DSR 0,980) — segnale {singles_date.strftime('%Y-%m')} —")
     lines.append(f"BUY (fresco, <=3 mesi nel quantile): {len(singles_buy_rows)} | AVOID (sopravvalutate): {len(singles_avoid_rows)}")
     lines.extend(_capped([
-        f"  🟢 {r['name']}: sconto {r['discount_pct']:+.0f}% @ {r['current_price_eur']:.2f}€"
+        f"  🟢 {mark(r)}{r['name']}: sconto {r['discount_pct']:+.0f}% @ {r['current_price_eur']:.2f}€"
         for r in singles_buy_rows
     ]))
     if singles_avoid_rows:
         lines.append("  Sopravvalutate (informativo, non un segnale di vendita validato a se'):")
         lines.extend(_capped([
-            f"  🔴 {r['name']}: sovrapprezzo {r['discount_pct']:+.0f}% @ {r['current_price_eur']:.2f}€"
+            f"  🔴 {mark(r)}{r['name']}: sovrapprezzo {r['discount_pct']:+.0f}% @ {r['current_price_eur']:.2f}€"
             for r in singles_avoid_rows[:5]
         ]))
 
@@ -138,7 +176,7 @@ def main():
     # visibile all'utente. Ora ogni fallimento viene raccolto e (a) antepone un
     # avviso esplicito al messaggio Telegram stesso, (b) fa uscire con codice
     # non-zero cosi' la GitHub Action mensile risulta visibilmente rossa.
-    steps = [
+    discovery_steps = [
         ("Scoperta nuovi set sealed", ["scripts/discover_sealed_universe.py"]),
         # Aggiunti 2026-09-29 (richiesta esplicita dell'utente: "fai in modo che il
         # motore scarichi dati gia' su One piece e pokemon china"): fino a qui solo
@@ -151,18 +189,46 @@ def main():
         ("Scoperta nuovi box Pokemon Cinese", ["scripts/discover_pokemon_chinese_sealed_universe.py"]),
         ("Scoperta nuove singole chase", ["scripts/discover_chase_cards.py"]),
         ("Scoperta nuove singole di controllo", ["scripts/discover_random_control_singles.py"]),
+    ]
+    # BUG TROVATO (2026-12-03): TUTTE le run mensili da ottobre (37025114175,
+    # 41505458054, 41531869142, 41574492640) erano rosse e
+    # NON committavano i dati - l'ultimo historical_prices.csv su main era del
+    # 2026-09-29. Causa: un fallimento di uno step di SCOPERTA (pokemontcg.io
+    # in 5xx, pagina categoria PriceCharting in 429) faceva uscire con codice 1
+    # come un fallimento dei prezzi, quindi gli step successivi del workflow
+    # (cache dashboard, test, commit) venivano saltati. La scoperta e'
+    # best-effort (idempotente, si riprova al run successivo) e non tocca i
+    # prezzi degli asset gia' censiti: ora un suo fallimento e' un avviso,
+    # non un errore. Restano bloccanti solo gli step che producono i dati del
+    # segnale.
+    critical_steps = [
         ("Ricostruzione prezzi con FX reale (sealed + graded singles)", ["scripts/rebuild_prices_with_real_fx.py"]),
         ("Aggiornamento filtro attendibilità", ["scripts/flag_unreliable_assets.py"]),
     ]
-    failed_steps = [description for description, args in steps if not run_step(description, args)]
+    failed_optional = [d for d, args in discovery_steps if not run_step(d, args)]
+    failed_steps = [d for d, args in critical_steps if not run_step(d, args)]
 
-    message = _prepend_failure_warning(build_message(), failed_steps)
+    for d in failed_optional:
+        gh_annotation("warning", f"Scoperta non completata (non bloccante): {d}")
+    for d in failed_steps:
+        gh_annotation("error", f"Step critico fallito: {d}")
+
+    report = load_refresh_report()
+    if report.get("failed"):
+        gh_annotation("warning", f"Prezzi non aggiornati: {report['failed']}/{report['attempted']} asset "
+                                 f"({report['stale_fraction']:.1%}), vedi data_cache/price_refresh_report.json")
+    stale_ids = frozenset(report.get("failed_item_ids", []))
+
+    message = _prepend_failure_warning(build_message(stale_ids, _stale_note(report)), failed_steps, failed_optional)
     print("\n" + "=" * 100)
     print(message)
     print("=" * 100)
 
     sent = send_telegram_message(message)
     print(f"\nNotifica Telegram: {'inviata' if sent else 'non inviata (vedi sopra)'}")
+    if not sent:
+        gh_annotation("warning", "Segnale mensile NON inviato su Telegram: controllare i secret "
+                                 "TELEGRAM_TOKEN/TELEGRAM_CHAT_ID del repository.")
 
     if failed_steps:
         sys.exit(1)

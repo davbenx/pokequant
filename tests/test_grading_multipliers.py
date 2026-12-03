@@ -462,19 +462,17 @@ def test_adjust_price_for_grading_psa_blend_premium_applied():
 def test_get_card_strategy_and_pop_details():
     from poke_quant.slabs.grading_multipliers import get_card_strategy_and_pop_details
 
-    # 1. Test carta con posizionamento BUY (Dark Vileplume #13). Il tier
-    # esatto (CORE_BUY vs ALT_BUY) dipende dal ranking del cache mensile
-    # rigenerato (precomputed_dashboard_data.json) e puo' spostarsi al
-    # margine quando l'universo si allarga/pulisce (es. 2026-09-29: aggiunto
-    # compute_thin_market_drift_flags, ~110 carte in piu' escluse
-    # dall'universo liquido - vedi scripts/flag_unreliable_assets.py - il fit
-    # dei residui si e' spostato e questa carta e' scesa da CORE a ALT
-    # nonostante non sia essa stessa flaggata). Qui si verifica solo che
-    # resti in una fascia BUY, non la fascia esatta.
+    # 1. Dati statici (pop report, URL, offerta) di Dark Vileplume #13.
+    # NB: il tier di valore NON e' asserito su una carta fissa. Dipende dal
+    # ranking del cache mensile rigenerato (precomputed_dashboard_data.json),
+    # che questo test legge DOPO il refresh in CI: in passato la carta e'
+    # scesa da CORE a ALT (2026-09-29) e poi da ALT a NEUTRAL (refresh
+    # 2026-12), facendo fallire il workflow mensile per un movimento di
+    # mercato legittimo e bloccando il commit dei dati. Il mapping
+    # membership-nel-cache -> tier e' verificato sotto in modo dinamico.
     dv = get_card_strategy_and_pop_details(item_id="dark_vileplume_13")
     assert dv["item_id"] == "dark_vileplume_13"
-    assert dv["strategy_tier"] in ("CORE_BUY", "BENCH_BUY", "ALT_BUY")
-    assert dv["discount_pct"] < -70.0
+    assert dv["strategy_tier"] in ("CORE_BUY", "BENCH_BUY", "ALT_BUY", "AVOID", "NEUTRAL")
     assert dv["psa_census"]["total"] > 1000
     assert dv["psa_census"]["10"] == 22
     assert dv["psa_census"]["9"] == 434
@@ -485,11 +483,35 @@ def test_get_card_strategy_and_pop_details():
     assert "copie a box" in dv["pull_rate_desc"]
     assert "Fuori Stampa" in dv["supply_status"]
 
-    # 2. Test carta Alternativa BUY (Alakazam #1)
-    al = get_card_strategy_and_pop_details(item_id="alakazam_1")
+    # 2. Mapping cache -> tier, su carte prese dinamicamente dal cache
+    # corrente (indipendente da quali carte il modello seleziona questo mese).
+    import json
+    from pathlib import Path
+
+    cache_file = Path(__file__).resolve().parent.parent / "data_cache" / "precomputed_dashboard_data.json"
+    prod = json.loads(cache_file.read_text(encoding="utf-8"))["singles_signals"]["production"]
+    buy_rows, alt_rows, avoid_rows = prod["buy_rows"], prod["alt_rows"], prod["avoid_rows"]
+    assert buy_rows and alt_rows and avoid_rows, "cache senza segnali singole: refresh rotto"
+    flagged = {r["item_id"] for r in buy_rows + alt_rows + avoid_rows}
+
+    b = get_card_strategy_and_pop_details(item_id=buy_rows[0]["item_id"])
+    assert b["strategy_tier"] == ("CORE_BUY" if buy_rows[0].get("tier") == "core" else "BENCH_BUY")
+    assert b["discount_pct"] < 0
+
+    alt_only = next(r for r in alt_rows if r["item_id"] not in {x["item_id"] for x in buy_rows})
+    al = get_card_strategy_and_pop_details(item_id=alt_only["item_id"])
     assert al["strategy_tier"] == "ALT_BUY"
     assert "Alternativa" in al["strategy_badge"]
-    assert al["discount_pct"] < -50.0
+    assert al["discount_pct"] < 0
+
+    av = get_card_strategy_and_pop_details(item_id=avoid_rows[0]["item_id"])
+    assert av["strategy_tier"] == "AVOID"
+    assert av["discount_pct"] > 0
+
+    # Dark Vileplume: tier coerente con la sua membership nel cache corrente.
+    if "dark_vileplume_13" not in flagged:
+        assert dv["strategy_tier"] == "NEUTRAL"
+        assert dv["discount_pct"] == 0.0
 
     # 3. Test carta fuori catalogo / custom (graceful fallback)
     custom = get_card_strategy_and_pop_details(
