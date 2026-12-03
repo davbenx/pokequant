@@ -47,7 +47,7 @@ from poke_quant.data.cardmarket_bridge import get_cardmarket_deep_link
 from poke_quant.engine.backtester import Backtester
 from poke_quant.engine.strategies.time_series_momentum import TimeSeriesMomentumStrategy
 from poke_quant.engine.strategies.scarcity_value_factor import ScarcityValueFactorStrategy
-from poke_quant.engine.position_sizing import age_weight, inverse_vol_split
+from poke_quant.engine.position_sizing import age_weight, invested_capital_split
 from scripts.generate_monthly_signal import compute_signal_rows
 from poke_quant.data.liquidity_filter import (
     liquid_sealed_ids, MAX_PRICE_TO_MSRP_RATIO, liquid_singles_ids, check_grade_ladder_tier_reliable,
@@ -531,21 +531,22 @@ def get_box_singles_split():
     """Split di capitale box/singole per inverse-vol (risk parity).
     Legge dai dati precomputati se disponibili, altrimenti calcola live.
 
-    Formula centralizzata in poke_quant.engine.position_sizing.inverse_vol_split
+    Formula centralizzata in poke_quant.engine.position_sizing.invested_capital_split (vol sul capitale investito)
     (trovato in audit generale, 2026-09-29: questa funzione e' scripts/
     update_monthly_cache.py reimplementavano la stessa formula in due punti
     indipendenti, a rischio di divergere silenziosamente)."""
     cached = load_precomputed_dashboard_data()
-    if cached and "risk_parity" in cached:
+    # Solo cache calcolate sul capitale investito (vedi
+    # position_sizing.invested_capital_split): quelle vecchie usavano la vol
+    # del NAV, distorta dalla cassa ferma delle singole.
+    if cached and cached.get("risk_parity", {}).get("basis") == "invested_capital":
         rp = cached["risk_parity"]
         return float(rp.get("w_box", 0.52)), float(rp.get("w_singles", 0.48))
 
     res_box, _ = get_backtest_results()
     res_singles, _ = get_singles_backtest_results("production")
-    common_idx = res_box.monthly_returns.index.intersection(res_singles.monthly_returns.index)
-    vol_box = res_box.monthly_returns.loc[common_idx].std()
-    vol_singles = res_singles.monthly_returns.loc[common_idx].std()
-    return inverse_vol_split(vol_box, vol_singles)
+    w_box, w_singles, _, _ = invested_capital_split(res_box.nav_history, res_singles.nav_history)
+    return w_box, w_singles
 
 
 # Cache in memoria con TTL

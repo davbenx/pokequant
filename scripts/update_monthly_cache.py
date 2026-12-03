@@ -32,7 +32,7 @@ from poke_quant.data.liquidity_filter import (
 from poke_quant.engine.backtester import Backtester
 from poke_quant.engine.strategies.time_series_momentum import TimeSeriesMomentumStrategy
 from poke_quant.engine.strategies.scarcity_value_factor import ScarcityValueFactorStrategy
-from poke_quant.engine.position_sizing import inverse_vol_split
+from poke_quant.engine.position_sizing import invested_capital_split
 from poke_quant.data.price_fetcher import fetch_pricecharting_cover_image_url
 from scripts.generate_monthly_signal import compute_signal_rows, MODERN_ERA_CUTOFF
 from scripts.generate_singles_signal import (
@@ -136,7 +136,9 @@ def serialize_backtest_res(res, n_universe: int) -> dict:
             "date": str(dt)[:10],
             "nav": round(float(row["nav"]), 2),
             "cash": round(float(row.get("cash", 0.0)), 2),
-            "portfolio_value": round(float(row.get("portfolio_value", 0.0)), 2),
+            # Il Backtester chiama la colonna "inventory_value": prima si leggeva
+            # "portfolio_value" (inesistente) e il valore serializzato era sempre 0.
+            "portfolio_value": round(float(row.get("inventory_value", row.get("portfolio_value", 0.0))), 2),
         })
 
     trades_list = []
@@ -316,10 +318,9 @@ def main():
     # generale, 2026-09-29: questo script e app.py::get_box_singles_split()
     # reimplementavano la stessa formula in due punti indipendenti, a rischio
     # di divergere silenziosamente).
-    common_idx = res_box.monthly_returns.index.intersection(res_singles_prod.monthly_returns.index)
-    vol_box = float(res_box.monthly_returns.loc[common_idx].std())
-    vol_singles = float(res_singles_prod.monthly_returns.loc[common_idx].std())
-    w_box, w_singles = inverse_vol_split(vol_box, vol_singles, round_to=2)
+    # Vol sul capitale investito, non sul NAV: vedi invested_capital_split.
+    w_box, w_singles, vol_box, vol_singles = invested_capital_split(
+        res_box.nav_history, res_singles_prod.nav_history, round_to=2)
     print(f"   Risk-parity split calibrato: {w_box*100:.0f}% Box / {w_singles*100:.0f}% Singole")
 
     print("\n6. Identificazione prodotti e prefetch copertine...")
@@ -348,6 +349,7 @@ def main():
             "w_singles": w_singles,
             "vol_box": round(vol_box, 4),
             "vol_singles": round(vol_singles, 4),
+            "basis": "invested_capital",
         },
         "box_signals": _sanitize_for_json(box_rows),
         "market_indices": _sanitize_for_json(market_indices),

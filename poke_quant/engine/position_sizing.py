@@ -53,3 +53,25 @@ def inverse_vol_split(vol_a: float, vol_b: float, round_to: Optional[int] = None
         w_a = round(w_a, round_to)
         w_b = round(1.0 - w_a, round_to)
     return float(w_a), float(w_b)
+
+
+def invested_capital_split(nav_a, nav_b, round_to: Optional[int] = None) -> tuple[float, float, float, float]:
+    """Risk parity sulla volatilita' del capitale INVESTITO, non del NAV.
+
+    Revisione 2026-12-03: con 1-2 slab per acquisto (PRODUCTION_BACKTEST_PARAMS)
+    il backtest singole tiene in media ~86% di cassa ferma; la vol del suo NAV
+    (1,2%/mese) misura la cassa, non il rischio delle carte, e l'inverse-vol
+    sul NAV assegnava il 79% del capitale alle singole - la sleeve NON
+    validata. Lo split alloca euro da investire, quindi il rischio rilevante e'
+    quello per euro investito (vedi poke_quant.validation.realism.invested_returns).
+    Restituisce (w_a, w_b, vol_a, vol_b)."""
+    from poke_quant.validation.realism import invested_returns
+    ra, rb = invested_returns(nav_a), invested_returns(nav_b)
+    idx = ra.index.intersection(rb.index)
+    vol_a = float(ra.loc[idx].std()) if len(idx) > 2 else float("nan")
+    vol_b = float(rb.loc[idx].std()) if len(idx) > 2 else float("nan")
+    if not (vol_a > 0 and vol_b > 0):
+        w_a, w_b = inverse_vol_split(None, None, round_to)
+    else:
+        w_a, w_b = inverse_vol_split(vol_a, vol_b, round_to)
+    return w_a, w_b, vol_a, vol_b

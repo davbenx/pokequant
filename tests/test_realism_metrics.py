@@ -46,3 +46,37 @@ def test_deployed_capital_return_stays_finite_when_buying_from_cash():
     s = deployed_capital_stats(h)
     assert np.isfinite(s["invested_cagr"])
     assert s["months_invested"] == 2
+
+
+def test_invested_capital_split_ignores_idle_cash():
+    """Una sleeve con ~90% di cassa ferma ha vol del NAV bassa ma rischio per
+    euro investito alto: lo split non deve premiarla per la cassa."""
+    import numpy as np
+    import pandas as pd
+    from poke_quant.engine.position_sizing import invested_capital_split, inverse_vol_split
+
+    idx = pd.date_range("2021-01-01", periods=40, freq="MS")
+    rng = np.random.default_rng(0)
+    r = rng.normal(0.01, 0.06, len(idx))  # stessa vol per euro investito
+
+    def hist(invested_frac):
+        inv, cash, rows = 0.0, 10000.0, []
+        for i, ri in enumerate(r):
+            if i == 0:
+                rows.append((cash, 0.0)); continue
+            if inv == 0.0:
+                inv, cash = 10000.0 * invested_frac, 10000.0 * (1 - invested_frac)
+            else:
+                inv *= 1 + ri
+            rows.append((cash + inv, inv))
+        return pd.DataFrame({"nav": [a for a, _ in rows], "cash": cash, "inventory_value": [b for _, b in rows]}, index=idx)
+
+    full, mostly_cash = hist(0.9), hist(0.1)
+    nav_split = inverse_vol_split(full["nav"].pct_change().std(), mostly_cash["nav"].pct_change().std())
+    assert nav_split[1] > 0.8  # il vecchio metodo premiava la cassa
+    w_a, w_b, va, vb = invested_capital_split(full, mostly_cash)
+    assert abs(w_a - 0.5) < 0.05 and abs(va - vb) < 1e-9
+
+    # nav_history serializzato (colonna portfolio_value) da' lo stesso risultato
+    ser = mostly_cash.rename(columns={"inventory_value": "portfolio_value"})
+    assert invested_capital_split(full, ser)[:2] == (w_a, w_b)
