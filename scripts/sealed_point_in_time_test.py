@@ -24,6 +24,19 @@ PRE-REGISTRAZIONE (scritta e committata PRIMA di eseguire):
               maggiore. Altrimenti PROD resta.
 Limite dichiarato: survivorship dei metadata (solo box ancora presenti su
 PriceCharting) non correggibile con questi dati.
+
+ESITO (eseguito 2026-12-03 sui dati di main al 2026-09, aggiunto DOPO l'esecuzione):
+  Pool point-in-time 113 box; idonei: 0 a 2020-12 (serve >=6 mesi di storico
+  per il controllo di affidabilita'), 21 a 2023-11, 46 a 2026-09.
+  PROD       Sharpe Lo 0.69 | CAGR netto +28.2% | MaxDD -12.3%
+  BH_CAP     Sharpe Lo 0.85 [p10 0.82, p90 0.91] | CAGR netto +27.2% [+24.0%, +29.7%] | MaxDD -12.1%
+  CANDIDATO  Sharpe Lo 0.72 [0.65, 0.75] | CAGR netto +28.5% [+26.5%, +29.1%] | MaxDD -12.7%
+  BH_CAP > PROD in Sharpe Lo nel 100% degli ordini, ma CAGR netto mediano
+  inferiore -> ESITO PRE-REGISTRATO: PROD resta.
+  LETTURA: senza informazioni dal futuro le tre varianti sono quasi
+  equivalenti (CAGR 27-29%, MaxDD ~-12%); il compra e tieni ha meno
+  volatilita', il momentum un rendimento appena piu' alto. Il rendimento viene
+  dal possedere box moderni (beta dell'asset class), non dalla regola di timing.
 """
 
 import random
