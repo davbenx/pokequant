@@ -43,17 +43,23 @@ def deployed_capital_stats(nav_history: pd.DataFrame, periods: int = 12) -> Dict
 
     La cassa nel Portfolio non rende nulla, quindi la variazione mensile del NAV
     e' interamente P&L dell'inventario (al netto di fee/costi registrati):
-        r_inv[t] = (nav[t] - nav[t-1]) / inventory_value[t-1]
-    calcolato solo nei mesi con inventario > 0 a inizio mese.
+        r_inv[t] = (nav[t] - nav[t-1]) / (inventory_value[t-1] + acquisti[t])
+    con acquisti[t] = uscita di cassa del mese; solo mesi con capitale investito > 0.
     """
     h = nav_history
-    if h is None or h.empty or "inventory_value" not in h or len(h) < 3:
+    if h is None or h.empty or "inventory_value" not in h or "cash" not in h or len(h) < 3:
         return {"avg_invested_eur": 0.0, "avg_invested_pct": 0.0, "invested_cagr": float("nan"),
                 "invested_sharpe": float("nan"), "invested_sharpe_lo": float("nan"), "months_invested": 0}
+    # Denominatore = inventario a inizio mese + acquisti del mese (uscita di
+    # cassa). Dividere solo per l'inventario a inizio mese produceva rendimenti
+    # < -100% (CAGR nan) nei mesi di acquisto partendo da cassa: i costi
+    # d'acquisto colpiscono il NAV mentre l'inventario iniziale e' ~0.
     inv_prev = h["inventory_value"].shift(1)
+    purchases = (h["cash"].shift(1) - h["cash"]).clip(lower=0.0)
+    base = inv_prev + purchases
     dnav = h["nav"].diff()
-    mask = inv_prev > 1.0
-    r = (dnav[mask] / inv_prev[mask]).replace([np.inf, -np.inf], np.nan).dropna()
+    mask = base > 1.0
+    r = (dnav[mask] / base[mask]).replace([np.inf, -np.inf], np.nan).dropna()
     cagr = float(np.prod(1 + r) ** (periods / len(r)) - 1) if len(r) else float("nan")
     shp = float(r.mean() / r.std(ddof=1) * np.sqrt(periods)) if len(r) > 2 and r.std(ddof=1) > 0 else float("nan")
     return {

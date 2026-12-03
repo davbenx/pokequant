@@ -36,3 +36,13 @@ def test_deployed_capital_return_ignores_idle_cash():
 def test_trial_registry_counts_base_plus_registered():
     assert n_trials() == BASE_TRIALS_BEFORE_REGISTRY + len(TRIALS)
     assert n_trials() >= 88
+
+
+def test_deployed_capital_return_stays_finite_when_buying_from_cash():
+    # Mese 1: tutto cassa; mese 2: acquisto con 7 EUR di spedizione -> NAV cala
+    idx = pd.date_range("2024-01-01", periods=3, freq="MS")
+    h = pd.DataFrame({"cash": [1000.0, 893.0, 893.0], "inventory_value": [0.0, 100.0, 110.0]}, index=idx)
+    h["nav"] = h["cash"] + h["inventory_value"]
+    s = deployed_capital_stats(h)
+    assert np.isfinite(s["invested_cagr"])
+    assert s["months_invested"] == 2

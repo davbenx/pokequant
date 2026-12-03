@@ -43,11 +43,41 @@ jobs:
         run: python scripts/update_monthly_cache.py
       - name: Esegui suite di test (sanity check post-refresh)
         run: python -m pytest -q
+      - name: Salva i dati calcolati come artifact (anche se il push fallisce)
+        # Run 47116268834 (2026-12-03): ~95 minuti di fetch persi perche' il push
+        # finale e' fallito. Con l'artifact i dati restano scaricabili per 14 giorni.
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: monthly-data-${{ github.run_id }}
+          path: |
+            data_cache/historical_prices.csv
+            data_cache/historical_prices_graded_singles_grade9.csv
+            data_cache/historical_prices_graded_singles_raw.csv
+            data_cache/items_metadata.json
+            data_cache/precomputed_dashboard_data.json
+            data_cache/product_image_cache.json
+            data_cache/price_refresh_report.json
+          retention-days: 14
+          if-no-files-found: warn
       - name: Commit e push dei dati aggiornati
+        # BUG TROVATO (run 47116268834): se main avanza durante la run (es. merge
+        # di una PR), "git pull --rebase" falliva per altri file modificati dagli
+        # script e non destinati al commit, "|| true" nascondeva l'errore e il
+        # push veniva rifiutato. Ora: --autostash per i file non committati e
+        # fino a 3 tentativi pull+push; se falliscono tutti lo step fallisce.
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
           git add data_cache/historical_prices.csv data_cache/historical_prices_graded_singles_grade9.csv data_cache/historical_prices_graded_singles_raw.csv data_cache/items_metadata.json data_cache/precomputed_dashboard_data.json data_cache/product_image_cache.json data_cache/price_refresh_report.json
-          git commit -m "Aggiornamento mensile automatico prezzi, segnali e cache dashboard" || echo "Nessuna modifica da pushare"
-          git pull --rebase origin main || true
-          git push
+          git commit -m "Aggiornamento mensile automatico prezzi, segnali e cache dashboard" || { echo "Nessuna modifica da pushare"; exit 0; }
+          for attempt in 1 2 3; do
+            if git pull --rebase --autostash origin main && git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "Tentativo $attempt fallito, riprovo..."
+            git rebase --abort 2>/dev/null || true
+            sleep $((attempt * 15))
+          done
+          echo "::error::Push dei dati fallito dopo 3 tentativi: scaricare l'artifact monthly-data-${{ github.run_id }}"
+          exit 1
