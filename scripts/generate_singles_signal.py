@@ -115,6 +115,17 @@ def _set_label(info: dict) -> Optional[str]:
 PRODUCTION_PARAMS = dict(rebalance_every_months=3, top_quantile=0.20, min_age_months=6, max_positions=20, min_cross_section=20)
 DAC7_SINGLES_PARAMS = PRODUCTION_PARAMS  # Alias per retrocompatibilita'
 
+# Parametri per i BACKTEST mostrati in dashboard (non cambiano le liste BUY/AVOID,
+# che non dipendono dalla quantita'). Revisione 2026-12-03
+# (scripts/strategy_realism_review.py): senza tetto il backtest comprava in media
+# 74 copie IDENTICHE della stessa slab per acquisto (Sharpe 2,44, CAGR +61,6%,
+# DSR 0,996) - nessun mercato reale offre tante slab identiche allo stesso
+# prezzo. Con 2 copie (limite superiore realistico: due inserzioni della
+# stessa carta/grado) Sharpe 0,38, CAGR +4,6%, DSR 0,055; con 1 copia
+# Sharpe -0,62. La dashboard ora mostra il numero realistico, non quello teorico.
+REALISTIC_MAX_COPIES_PER_TRADE = 2
+PRODUCTION_BACKTEST_PARAMS = dict(PRODUCTION_PARAMS, max_quantity_per_trade=REALISTIC_MAX_COPIES_PER_TRADE)
+
 # Cadenza di ribilanciamento del backtest validato - vedi spiegazione nel
 # docstring del modulo. Non piu' una costante fissa: deriva dal parametro
 # rebalance_every_months di qualunque config venga passata, cosi' la finestra
