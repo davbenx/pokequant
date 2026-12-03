@@ -1,0 +1,17 @@
+{
+ "generated_at": "2026-12-03T19:11:48+00:00",
+ "attempted": 4201,
+ "updated": 4194,
+ "failed": 7,
+ "stale_fraction": 0.0017,
+ "early_stop": false,
+ "failed_item_ids": [
+  "dark_dragonite_5",
+  "groudon_111",
+  "mewtwo_lvx_144",
+  "mr_mime_95",
+  "mtg_katilda-dawnhart-prime_309",
+  "scarlet_violet_base_bb",
+  "uxie_lvx_146"
+ ]
+}
