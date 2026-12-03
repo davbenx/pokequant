@@ -102,7 +102,20 @@ class TimeSeriesMomentumStrategy:
         min_confirm_months: int = 1,
         max_price_msrp_ratio: Optional[float] = None,
         max_quantity_per_trade: Optional[int] = None,
+        enter_without_history: bool = False,
+        entry_ignores_momentum: bool = False,
     ):
+        # Varianti di ricerca (scripts/sealed_defensive_exit_test.py), default =
+        # comportamento di produzione invariato:
+        #  - enter_without_history: compra anche i box con meno di lookback+1
+        #    mesi di storico (momentum non calcolabile); l'uscita resta sul
+        #    momentum appena diventa calcolabile ("compra e tieni con uscita
+        #    difensiva").
+        #  - entry_ignores_momentum: compra senza guardare il momentum (insieme a
+        #    exit_threshold=-inf da' un compra e tieni con lo stesso
+        #    dimensionamento della strategia, benchmark equo).
+        self.enter_without_history = enter_without_history
+        self.entry_ignores_momentum = entry_ignores_momentum
         self.prices_df = prices_df.sort_index()
         self.lookback_months = lookback_months
         self.max_allocation_pct = max_allocation_pct
@@ -240,8 +253,13 @@ class TimeSeriesMomentumStrategy:
                 if self.max_age_months is not None and age_m > self.max_age_months:
                     continue
             mom = self._trailing_return(item_id, cur_dt)
-            if mom is None or mom <= 0:
-                continue
+            if not self.entry_ignores_momentum:
+                if mom is None and not self.enter_without_history:
+                    continue
+                if mom is not None and mom <= 0:
+                    continue
+            if mom is None:
+                mom = 0.0  # solo per l'ordinamento dei candidati
             if self.min_confirm_months > 1 and not self._confirmed_positive(item_id, cur_dt, self.min_confirm_months):
                 continue
             if self.max_price_msrp_ratio is not None:
