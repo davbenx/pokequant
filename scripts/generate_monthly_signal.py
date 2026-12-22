@@ -28,6 +28,14 @@ from poke_quant.data.liquidity_filter import liquid_sealed_ids, MAX_PRICE_TO_MSR
 from poke_quant.engine.strategies.time_series_momentum import TimeSeriesMomentumStrategy
 
 LOOKBACK_MONTHS = 12
+# Uscita solo sotto -15% (prima: 0%). Pre-registrato in audit/PREREG_2026-12-22.md
+# come E5: con costi realistici vendere al primo segno negativo distruggeva valore
+# (trade mediano -21%, 30% vincenti). Effetto monotono nella soglia, non un picco.
+EXIT_THRESHOLD = -0.15
+# Spesa totale massima rispetto al prezzo guida. Il tetto 21,6x MSRP da solo non
+# proteggeva: su un box da 443 EUR autorizzava 2.160 EUR.
+MAX_PREMIUM_OVER_GUIDE = 0.15
+HOLD_SIGNAL = "HOLD (non comprare)"
 # Sopra questa soglia il rendimento a 12m è più probabile rumore da mercato sottile
 # (visto empiricamente: box vintage con salti cumulati "morbidi" mese per mese che
 # compongono comunque +300%+ in un anno) che un vero segnale azionabile. Non è una
@@ -77,10 +85,12 @@ def compute_signal_rows():
         # inserzione): la spedizione reale la verifica l'utente stesso
         # sull'inserzione Cardmarket, confrontando oggetto+spedizione reali
         # con questo numero.
-        max_price_eur = msrp * MAX_PRICE_TO_MSRP_RATIO if msrp else None
+        msrp_cap = msrp * MAX_PRICE_TO_MSRP_RATIO if msrp else None
+        guide_cap = cur_price * (1.0 + MAX_PREMIUM_OVER_GUIDE)
+        max_price_eur = min(msrp_cap, guide_cap) if msrp_cap else guide_cap
         if abs(ret_pct) > PLAUSIBILITY_CAP_PCT:
             signal = "VERIFICARE A MANO (rendimento implausibile)"
-        elif mom > 0 and max_price_eur is not None and cur_price > max_price_eur:
+        elif mom > 0 and msrp_cap is not None and cur_price > msrp_cap:
             # "impedire di comprare sopra un prezzo che rompe l'edge" (richiesto
             # esplicitamente): stesso rapporto prezzo/MSRP gia' usato per
             # ammettere un box vintage nell'universo (poke_quant/data/
@@ -89,7 +99,7 @@ def compute_signal_rows():
             # il prezzo e' gia' oltre il confine di plausibilita' del modello.
             signal = "PREZZO ECCESSIVO (oltre tetto MSRP)"
         else:
-            signal = "BUY/HOLD" if mom > 0 else "AVOID/SELL"
+            signal = "BUY/HOLD" if mom > 0 else (HOLD_SIGNAL if mom > EXIT_THRESHOLD else "AVOID/SELL")
         info = metadata.get(item_id, {})
         rows.append({
             "item_id": item_id,
@@ -127,6 +137,8 @@ def compute_signal_rows():
             r["tier"] = "excessive"
         elif "VERIFICARE" in r["signal"]:
             r["tier"] = "verify"
+        elif r["signal"] == HOLD_SIGNAL:
+            r["tier"] = "hold"
         else:
             r["tier"] = "avoid"
 
@@ -143,7 +155,7 @@ def main():
     n_buy = sum(1 for r in rows if r["signal"] == "BUY/HOLD")
     n_verify = sum(1 for r in rows if "VERIFICARE" in r["signal"])
     n_excessive = sum(1 for r in rows if "PREZZO ECCESSIVO" in r["signal"])
-    n_sell = len(rows) - n_buy - n_verify - n_excessive
+    n_sell = sum(1 for r in rows if r["signal"] == "AVOID/SELL")
     n_core = sum(1 for r in rows if r.get("tier") == "core")
     n_bench = sum(1 for r in rows if r.get("tier") == "bench")
     n_vault = sum(1 for r in rows if r.get("tier") == "vault")

@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from poke_quant.data.storage import load_metadata, load_price_matrix, save_price_matrix, ensure_cache_dir
 from poke_quant.data.price_fetcher import fetch_pricecharting_series
-from poke_quant.data.fx_rates import load_eur_usd_series
+from poke_quant.data.fx_rates import load_eur_usd_series, update_eur_usd_from_ecb, assert_fx_fresh
 
 ROOT = Path(__file__).resolve().parent.parent
 REFRESH_REPORT_PATH = ROOT / "data_cache" / "price_refresh_report.json"
@@ -87,10 +87,15 @@ def carry_forward_last_month(df: pd.DataFrame, item_ids, previously_failed=froze
 
 def main():
     metadata = load_metadata() or {}
+    try:
+        update_eur_usd_from_ecb()
+    except Exception as exc:
+        print(f"[ATTENZIONE] cambio BCE non aggiornato: {exc}")
     eur_usd = load_eur_usd_series()
     if eur_usd is None:
         print("data_cache/eur_usd_fx.csv non trovato. Interrotto.")
         return
+    assert_fx_fresh(eur_usd)
     print(f"Tasso EUR/USD reale caricato: {len(eur_usd)} mesi ({eur_usd.index[0].strftime('%Y-%m')} -> "
           f"{eur_usd.index[-1].strftime('%Y-%m')})")
 

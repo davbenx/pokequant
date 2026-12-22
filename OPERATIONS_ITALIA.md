@@ -4,43 +4,13 @@ Guida pratica per usare il segnale validato (`scripts/run_monthly_production_sig
 nella vita reale, operando dall'Italia. Non è un consiglio finanziario o fiscale —
 è la traduzione dei risultati quantitativi in passi concreti, con i limiti espliciti.
 
-## 0. Box sigillati + singole gradate (fattore scarsità) — entrambi validati
+## 0. Cosa usare (audit 2026-12-22)
 
-**AGGIORNATO — la sezione precedente era superata.** Questo runbook copre **due**
-segnali operativi:
-- **TS Momentum su box sigillati** (DSR sessione intera 0,681, universo 40 box).
-- **Fattore Scarsità su singole gradate Grade 9** (DSR sessione intera 0,876,
-  universo 869 carte) — trovato DOPO che i 5 fattori elencati sotto erano già
-  stati scartati, quindi non contraddice quella ricerca: è un fattore diverso
-  (regressione cross-sezionale su log-prezzo ~ scarsità continua + controlli),
-  non uno dei 5.
-
-I 5 fattori seguenti restano scartati, per la cronologia: età/carry, TS momentum
-sulle singole, cross-sectional momentum, dip mean-reversion, rarità ex-ante,
-testati sull'universo reale e bias-auditato (928 carte): **nessuno supera la
-soglia istituzionale** (`scripts/optimize_and_falsify.py::section_singles_factor_search`).
-Il candidato migliore tra questi (dip mean-reversion) aveva PBO=0.514 e Sharpe
-di segno opposto tra prima e seconda metà del campione storico — non un fattore
-stabile, solo un regime di mercato specifico. `scripts/generate_carry_signal_singles.py`
-resta disponibile per ricerca su questi 5, ma non genera più segnali operativi.
-Entrambi i segnali validati (box + scarsità) sono in `app.py` con metriche
-complete, non solo in questo runbook.
-
-## 0bis. Gap di liquidità EU sulle singole gradate — attenzione specifica
-
-Il fattore scarsità è calibrato sul pannello Grade 9 di PriceCharting, che
-riflette soprattutto il mercato USA delle slab gradate (dominato da vendite/
-inserzioni eBay). **Cardmarket è nato come mercato di carte raw europee**: la
-sua offerta reale di slab gradate per una carta specifica può essere molto più
-sottile (pochi venditori, prezzi premium per assenza di concorrenza) o
-addirittura assente. Se il prezzo massimo mostrato in dashboard non trova
-NESSUNA inserzione reale sotto quella soglia, questo NON significa che il
-modello sia sbagliato in assoluto — significa che il gate di liquidità del
-punto 2 sotto ha appena fatto il suo lavoro: il modello non sa che il prodotto
-non è disponibile a quel prezzo in EU, tu sì. Registra sempre l'osservazione
-(`scripts/log_execution_price.py`, vedi punto 2) anche quando NON compri:
-è dato per calibrare lo scarto reale dashboard-vs-Cardmarket nel tempo, non solo
-un log delle operazioni fatte.
+- **Box sigillati**: unico segnale operativo. Compra con momentum 12 mesi positivo, spesa totale entro il prezzo guida +15%,
+  vendi solo quando i 12 mesi scendono a -15% o peggio.
+- **Singole gradate**: non comprare in base al modello. Senza informazioni dal futuro il vantaggio scompare (`audit/a_singles.py`).
+- **Tasse**: chi compra per rivendere produce redditi diversi (art. 67 TUIR). Con aliquota al 35% il CAGR del backtest scende
+  da circa 35% a 26%. Le soglie DAC7 riguardano la segnalazione, non l'esenzione.
 
 ## 1. Cosa fa il sistema automaticamente
 

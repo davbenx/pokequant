@@ -49,7 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from poke_quant.data.storage import load_price_matrix, load_metadata
 from poke_quant.engine.friction import calculate_sale_friction
 from poke_quant.notify.telegram import send_telegram_message
-from scripts.generate_monthly_signal import compute_signal_rows
+from scripts.generate_monthly_signal import compute_signal_rows, EXIT_THRESHOLD, LOOKBACK_MONTHS
 from scripts.generate_singles_signal import compute_singles_signal_rows, compute_singles_avoid_rows
 
 logger = logging.getLogger(__name__)
@@ -68,12 +68,27 @@ def load_user_holdings() -> List[Dict[str, Any]]:
         return []
 
 
+def trailing_momentum(prices_df: Optional[pd.DataFrame], item_ids: List[str]) -> Dict[str, float]:
+    """Rendimento 12 mesi per i soli item con storico sufficiente."""
+    out: Dict[str, float] = {}
+    if prices_df is None:
+        return out
+    for k in item_ids:
+        if k in prices_df.columns:
+            s = prices_df[k].dropna()
+            s = s[s > 0]
+            if len(s) > LOOKBACK_MONTHS:
+                out[k] = float(s.iloc[-1] / s.iloc[-(LOOKBACK_MONTHS + 1)] - 1.0)
+    return out
+
+
 def scan_signals(
     current_prices: Optional[Dict[str, float]] = None,
     today_dt: Optional[datetime.date] = None,
     box_rows: Optional[List[Dict[str, Any]]] = None,
     singles_buy_rows: Optional[List[Dict[str, Any]]] = None,
     singles_avoid_rows: Optional[List[Dict[str, Any]]] = None,
+    momentum: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """
     Esegue la scansione completa per generare:
@@ -82,9 +97,8 @@ def scan_signals(
         compute_singles_signal_rows, compute_singles_avoid_rows - vedi docstring
         del modulo). box_rows/singles_buy_rows/singles_avoid_rows sono
         iniettabili (usati dai test) e per default vengono calcolati per davvero.
-      - Segnali SELL di portafoglio (Tranche 1 a 18m/+70%, Tranche 2 a 30m/+150%,
-        Time-Stop 48m) sulle posizioni in portfolio_holdings.json - INFORMATIVO,
-        non validato con un backtest (vedi docstring del modulo).
+      - Segnali SELL sulle posizioni in portfolio_holdings.json: stessa regola
+        del segnale mensile (momentum 12m <= EXIT_THRESHOLD).
     """
     if today_dt is None:
         today_dt = datetime.date.today()
@@ -96,8 +110,10 @@ def scan_signals(
     if singles_avoid_rows is None:
         singles_avoid_rows, _ = compute_singles_avoid_rows()
 
+    prices_df = load_price_matrix()
+    if momentum is None:
+        momentum = trailing_momentum(prices_df, [h.get("item_id") for h in load_user_holdings()])
     if current_prices is None:
-        prices_df = load_price_matrix()
         if prices_df is not None and not prices_df.empty:
             current_prices = prices_df.iloc[-1].to_dict()
         else:
@@ -130,25 +146,12 @@ def scan_signals(
             net_pnl_unit = net_proceeds_unit - buy_px
             net_roi = net_pnl_unit / buy_px
 
-            # Condizione Uscita A1: Tranche 1 Rotazione (18+ mesi e ROI Netto >= +70%)
-            if 18 <= holding_months < 30 and net_roi >= 0.70:
-                trim_qty = max(1, qty // 2) if qty > 1 else 1
-                sell_signals.append({
-                    "item_id": item_id,
-                    "name": h.get("name", item_id),
-                    "quantity": trim_qty,
-                    "total_quantity": qty,
-                    "buy_date": buy_date_str,
-                    "holding_months": holding_months,
-                    "buy_price": buy_px,
-                    "current_price": cur_px,
-                    "net_proceeds": net_proceeds_unit * trim_qty,
-                    "net_roi_pct": net_roi * 100,
-                    "signal_type": "TRANCHE 1 ROTAZIONE",
-                    "trigger": f"TRANCHE 1 ROTAZIONE (+{net_roi*100:.1f}% netto dopo {holding_months} mesi). Vendere {trim_qty}/{qty} box per ruotare capitale su nuovi set."
-                })
-            # Condizione Uscita A2: Tranche 2 Finale (30+ mesi e ROI Netto >= +150%)
-            elif holding_months >= 30 and net_roi >= 1.50:
+            # Stessa uscita del segnale mensile (momentum 12m <= EXIT_THRESHOLD). Le
+            # vecchie tranche (+70%/18m, +150%/30m, stop 48m) non erano validate: a
+            # parita' di costi 22% annuo contro 35% (audit/g_tranche.py, 2026-12-22).
+            # Vale anche per i box fuori universo, altrimenti mai segnalati.
+            mom = momentum.get(item_id)
+            if mom is not None and mom <= EXIT_THRESHOLD:
                 sell_signals.append({
                     "item_id": item_id,
                     "name": h.get("name", item_id),
@@ -160,24 +163,8 @@ def scan_signals(
                     "current_price": cur_px,
                     "net_proceeds": net_proceeds_unit * qty,
                     "net_roi_pct": net_roi * 100,
-                    "signal_type": "TRANCHE 2 FINALE",
-                    "trigger": f"TARGET PROFIT FINALE RAGGIUNTO (+{net_roi*100:.1f}% netto dopo {holding_months} mesi)"
-                })
-            # Condizione Uscita B: 48+ mesi (Time-Stop di rotazione)
-            elif holding_months >= 48:
-                sell_signals.append({
-                    "item_id": item_id,
-                    "name": h.get("name", item_id),
-                    "quantity": qty,
-                    "total_quantity": qty,
-                    "buy_date": buy_date_str,
-                    "holding_months": holding_months,
-                    "buy_price": buy_px,
-                    "current_price": cur_px,
-                    "net_proceeds": net_proceeds_unit * qty,
-                    "net_roi_pct": net_roi * 100,
-                    "signal_type": "TIME-STOP ROTAZIONE",
-                    "trigger": f"TIME-STOP ROTAZIONE (Holding di {holding_months} mesi >= 4 anni)"
+                    "signal_type": "MOMENTUM INVERTITO",
+                    "trigger": f"Momentum 12 mesi {mom*100:+.0f}% (soglia {EXIT_THRESHOLD*100:.0f}%)",
                 })
 
     return {
@@ -261,7 +248,7 @@ def format_telegram_alert(scan_results: Dict[str, Any]) -> str:
             )
 
     if singles_buys:
-        lines.append(f"🟢 *SINGOLE — BUY (Fattore Scarsità, Grade 9)* [{len(singles_buys)}]")
+        lines.append(f"🔬 *SINGOLE — SOLO OSSERVAZIONE, non comprare (fattore non validato)* [{len(singles_buys)}]")
         for s in singles_buys[:15]:
             lines.append(
                 f"• *{s['name']}* [{s.get('set_name') or '?'}]\n"
@@ -276,12 +263,12 @@ def format_telegram_alert(scan_results: Dict[str, Any]) -> str:
             lines.append(f"• {s['name']}: sovrapprezzo {s['discount_pct']:+.0f}% @ {s['current_price_eur']:.2f}€")
 
     if holdings_sells:
-        lines.append(f"🔴 *POSIZIONI POSSEDUTE — SELL (tranche di rotazione, informativo)* [{len(holdings_sells)}]")
+        lines.append(f"🔴 *POSIZIONI POSSEDUTE — SELL (momentum invertito)* [{len(holdings_sells)}]")
         for s in holdings_sells:
             lines.append(
                 f"• *{s['name']}* (Q.tà: {s['quantity']})\n"
                 f"  Prezzo Vendita: *{s['current_price']:.1f} €* (Carico: {s['buy_price']:.1f} €)\n"
-                f"  ROI Netto: *+{s['net_roi_pct']:.1f}%* dopo {s['holding_months']} mesi\n"
+                f"  ROI Netto: *{s['net_roi_pct']:+.1f}%* dopo {s['holding_months']} mesi\n"
                 f"  Trigger: {s['trigger']}\n"
                 f"  Azione: Mettere in vendita su Cardmarket\n"
             )

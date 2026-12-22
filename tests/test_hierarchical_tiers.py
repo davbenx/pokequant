@@ -22,7 +22,7 @@ def test_box_signals_hierarchical_tiers():
     rows, latest_date = compute_signal_rows()
     assert len(rows) > 0, "Nessun segnale box restituito"
 
-    valid_tiers = {"core", "bench", "vault", "avoid", "verify", "excessive"}
+    valid_tiers = {"core", "bench", "vault", "avoid", "hold", "verify", "excessive"}
     for r in rows:
         assert "tier" in r, f"Campo 'tier' mancante per {r.get('name')}"
         assert r["tier"] in valid_tiers, f"Tier non valido: {r['tier']} per {r.get('name')}"

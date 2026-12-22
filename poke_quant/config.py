@@ -5,6 +5,10 @@ poke_quant/config.py — Parametri globali di mercato e frizioni reali.
 from dataclasses import dataclass
 from typing import Dict
 
+# Slippage di vendita per gli asset senza slippage_pct in metadata. Prima valeva 0:
+# 19 box su 48 (tutti i piu' recenti) vendevano gratis nel backtest (audit 2026-12-22).
+DEFAULT_SLIPPAGE_PCT = 0.02
+
 # Tassi di cambio medi EUR/USD per conversione coerente
 DEFAULT_EUR_USD = 1.08
 

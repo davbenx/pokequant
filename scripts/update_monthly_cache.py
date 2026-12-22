@@ -26,6 +26,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from poke_quant.data.storage import load_metadata, load_price_matrix
+from poke_quant.data.europe_market_calibrator import calibrate_price_matrix_for_europe
 from poke_quant.data.liquidity_filter import (
     liquid_sealed_ids, liquid_singles_ids, MAX_PRICE_TO_MSRP_RATIO
 )
@@ -34,7 +35,9 @@ from poke_quant.engine.strategies.time_series_momentum import TimeSeriesMomentum
 from poke_quant.engine.strategies.scarcity_value_factor import ScarcityValueFactorStrategy
 from poke_quant.engine.position_sizing import invested_capital_split
 from poke_quant.data.price_fetcher import fetch_pricecharting_cover_image_url
-from scripts.generate_monthly_signal import compute_signal_rows, MODERN_ERA_CUTOFF
+from poke_quant.data.point_in_time import PointInTimeUniverse, sealed_candidate_pool
+from poke_quant.engine.position_sizing import SINGLES_VALIDATED
+from scripts.generate_monthly_signal import compute_signal_rows, MODERN_ERA_CUTOFF, EXIT_THRESHOLD
 from scripts.generate_singles_signal import (
     compute_singles_signal_rows, compute_singles_alternative_rows, compute_singles_avoid_rows,
     PRODUCTION_PARAMS as SINGLES_PROD_PARAMS, DAC7_SINGLES_PARAMS, PRODUCTION_BACKTEST_PARAMS
@@ -284,12 +287,16 @@ def main():
 
     print("\n5. Esecuzione backtest completi (una tantum per serializzazione)...")
     # Backtest Box
-    sealed_ids = liquid_sealed_ids(metadata, prices_box, modern_era_cutoff=MODERN_ERA_CUTOFF)
+    # Universo point-in-time (idoneita' ricalcolata a ogni mese con i soli prezzi
+    # gia' noti) e vendita al 90% del prezzo guida: audit 2026-12-22.
+    sealed_ids = sealed_candidate_pool(metadata, prices_box)
     meta_box_sub = {k: metadata[k] for k in sealed_ids}
     prices_box_sub = prices_box[sealed_ids]
-    strat_box = TimeSeriesMomentumStrategy(prices_box_sub, lookback_months=12, max_price_msrp_ratio=MAX_PRICE_TO_MSRP_RATIO)
+    strat_box = TimeSeriesMomentumStrategy(prices_box_sub, lookback_months=12, exit_threshold=EXIT_THRESHOLD, max_price_msrp_ratio=MAX_PRICE_TO_MSRP_RATIO)
+    strat_box = PointInTimeUniverse(strat_box, metadata, prices_box, sealed_ids)
     bt_box = Backtester(strat_box, prices_box_sub, meta_box_sub, initial_cash=10000.0, platform="cardmarket",
-                         apply_liquidity_slippage=True, apply_holding_cost=True, apply_buy_side_shipping=True)
+                         apply_liquidity_slippage=True, apply_holding_cost=True, apply_buy_side_shipping=True,
+                         sell_side_eu_premium=0.92)
     res_box = bt_box.run()
     bt_box_dict = serialize_backtest_res(res_box, len(sealed_ids))
     print(f"   Backtest Box completato: Sharpe {res_box.sharpe:.2f}, CAGR +{res_box.cagr*100:.1f}%, Trades {res_box.total_trades}")
@@ -321,6 +328,8 @@ def main():
     # Vol sul capitale investito, non sul NAV: vedi invested_capital_split.
     w_box, w_singles, vol_box, vol_singles = invested_capital_split(
         res_box.nav_history, res_singles_prod.nav_history, round_to=2)
+    if not SINGLES_VALIDATED:
+        w_box, w_singles = 1.0, 0.0
     print(f"   Risk-parity split calibrato: {w_box*100:.0f}% Box / {w_singles*100:.0f}% Singole")
 
     print("\n6. Identificazione prodotti e prefetch copertine...")
@@ -374,6 +383,9 @@ def main():
 
     with open(PRECOMPUTED_FILE, "w", encoding="utf-8") as f:
         json.dump(precomputed_data, f, indent=2)
+
+    # Deriva dal pannello appena aggiornato: senza questo passo restava ferma ai prezzi vecchi.
+    calibrate_price_matrix_for_europe()
 
     fsize_mb = PRECOMPUTED_FILE.stat().st_size / (1024 * 1024)
     elapsed = time.time() - t_start

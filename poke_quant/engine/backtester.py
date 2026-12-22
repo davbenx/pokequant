@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from poke_quant.engine.portfolio import Portfolio
-from poke_quant.config import SHIPPING_COSTS, estimate_usa_import_landed_cost
+from poke_quant.config import DEFAULT_SLIPPAGE_PCT, SHIPPING_COSTS, estimate_usa_import_landed_cost
 from poke_quant.validation.metrics import (
     cagr, sharpe, max_drawdown, calmar, sortino_ratio, ulcer_index, compute_trade_metrics
 )
@@ -182,7 +182,7 @@ class Backtester:
             for sig in signals:
                 if sig.action == "SELL":
                     meta = self.items_metadata.get(sig.item_id, {})
-                    slip = meta.get("slippage_pct", 0.0) if self.apply_liquidity_slippage else 0.0
+                    slip = meta.get("slippage_pct", DEFAULT_SLIPPAGE_PCT) if self.apply_liquidity_slippage else 0.0
                     carry = 0.0
                     if self.apply_holding_cost and sig.item_id in portfolio.positions:
                         pos = portfolio.positions[sig.item_id]

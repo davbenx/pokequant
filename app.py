@@ -53,7 +53,12 @@ def _drop_stale_local_modules() -> None:
     root = Path(__file__).resolve().parent
     files = list((root / "poke_quant").rglob("*.py")) + list((root / "scripts").glob("*.py"))
     fingerprint = max((f.stat().st_mtime_ns for f in files), default=0)
-    if getattr(sys, "_pokequant_code_fingerprint", None) != fingerprint:
+    previous = getattr(sys, "_pokequant_code_fingerprint", None)
+    # Primo import del processo: i moduli sono gia' freschi. Scartarli qui rompeva i
+    # monkeypatch di pytest e faceva scrivere ai test righe finte in execution_price_log.csv.
+    if previous is None:
+        sys._pokequant_code_fingerprint = fingerprint
+    elif previous != fingerprint:
         for name in [m for m in sys.modules if m.split(".")[0] in ("poke_quant", "scripts")]:
             del sys.modules[name]
         sys._pokequant_code_fingerprint = fingerprint
@@ -66,8 +71,8 @@ from poke_quant.data.cardmarket_bridge import get_cardmarket_deep_link
 from poke_quant.engine.backtester import Backtester
 from poke_quant.engine.strategies.time_series_momentum import TimeSeriesMomentumStrategy
 from poke_quant.engine.strategies.scarcity_value_factor import ScarcityValueFactorStrategy
-from poke_quant.engine.position_sizing import age_weight, invested_capital_split
-from scripts.generate_monthly_signal import compute_signal_rows
+from poke_quant.engine.position_sizing import age_weight, invested_capital_split, SINGLES_VALIDATED
+from scripts.generate_monthly_signal import compute_signal_rows, EXIT_THRESHOLD, HOLD_SIGNAL
 from poke_quant.data.liquidity_filter import (
     liquid_sealed_ids, MAX_PRICE_TO_MSRP_RATIO, liquid_singles_ids, check_grade_ladder_tier_reliable,
 )
@@ -113,118 +118,15 @@ DAC7_MAX_ANNUAL_TRADES = 30
 # strategia si rivalida ogni 6 mesi (vedi OPERATIONS_ITALIA.md), non ogni
 # refresh del browser.
 # =============================================================================
-VALIDATED_BOX = {
-    # Universo allargato a 40 box (era 36): oltre al cutoff 2019, include box
-    # piu' vecchi con rapporto prezzo/MSRP reale dentro il range gia' osservato
-    # nell'universo moderno - vedi scripts/sealed_universe_expansion_test.py e
-    # poke_quant/data/liquidity_filter.py::liquid_sealed_ids.
-    # AGGIORNAMENTO: include ora la spedizione REALE a carico del compratore
-    # all'acquisto (10€/box, poke_quant.config.SHIPPING_COSTS) - Portfolio.buy()
-    # non l'aveva mai applicata (vedi scripts/buy_side_shipping_test.py). Sharpe
-    # scende 1,31->1,18, onesto: nessun acquisto e' mai stato gratis nella realta'.
-    # AGGIORNAMENTO 2: aggiunto un tetto prezzo/MSRP all'INGRESSO (non solo
-    # all'ammissione nell'universo) - stesso 21,6x gia' calibrato in
-    # liquidity_filter.py, non una nuova griglia - vedi
-    # scripts/box_max_price_ratio_test.py. Impatto storico ZERO (nessun trade
-    # passato lo violava: Sharpe/CAGR/MaxDD/Trade identici), ma protegge da
-    # oggi in avanti - 1 box su 34 con MSRP noto e' oggi sopra soglia e viene
-    # escluso da un nuovo acquisto. Un trial in piu' nel conteggio onesto
-    # (48->49) anche se non ha cambiato nessun numero.
-    "dsr_own_grid": 0.913, "dsr_full_session": 0.681, "n_trials_full_session": 49,
-    "pbo": 0.286, "sharpe": 1.18, "cagr": 22.80, "max_dd": -11.12,
-    "bootstrap_cagr_p_pos": 100, "bootstrap_sharpe_p_pos": 100,
-    "h1_sharpe": 0.36, "h2_sharpe": 1.82,
+# Audit indipendente 2026-12-22 (audit/): universo point-in-time, ingresso un mese dopo
+# il segnale, acquisto +5% e vendita -10% sul prezzo guida, NAV al netto dei costi di uscita.
+AUDIT_BOX = {
+    "cagr": 34.9, "cagr_p5": 9.3, "sharpe_lo": 0.79, "max_dd": -21.8, "dsr_lo": 0.18, "n_trials": 117,
+    "hold_cagr": 34.3, "hold_sharpe_lo": 0.92, "hold_max_dd": -24.5,
+    "to_2024_cagr": 7.7, "start_p10": -2.0, "start_median": 25.7, "start_loss_pct": 23,
 }
-VALIDATED_SINGLES = {
-    # Universo corretto a 935 carte (era 864): il filtro di attendibilita' su
-    # historical_prices.csv valutava una serie DIVERSA da quella che il
-    # fattore usa davvero (historical_prices_graded_singles_grade9.csv) - vedi
-    # scripts/flag_unreliable_assets.py.
-    # AGGIORNAMENTO: include ora la spedizione REALE a carico del compratore
-    # all'acquisto (7€/carta) - vedi scripts/buy_side_shipping_test.py. Impatto
-    # molto piu' grande che sui box: un trade tipico da 50-300€ regge molto
-    # meno bene una spedizione fissa di un box da centinaia di euro. DSR scende
-    # 0,954->0,836 - SOTTO la soglia di comfort 0,90-0,95 per la prima volta da
-    # quando questo fattore l'ha superata. Non e' piu' "il primo candidato a
-    # superarla" con questo conto piu' onesto.
-    # AGGIORNAMENTO 2 (trovato verificando un prezzo reale - un Raichu #14 a
-    # 250€ tutto compreso contro 107,60€ mostrati): il filtro di attendibilita'
-    # vedeva solo salti/volatilita', non un prezzo grade9 persistentemente
-    # troppo basso su carte vintage poco liquide. Aggiunto un check indipendente
-    # (rapporto grade9/raw vs coorte d'eta', vedi liquidity_filter.py::
-    # compute_grade_raw_ratio_flags e scripts/graded_raw_ratio_reliability_test.py):
-    # universo 935->869 carte, e il risultato MIGLIORA (non solo protegge) -
-    # coerente con l'ipotesi che fossero falsi positivi da dato sottile, non
-    # alfa reale. DSR risale 0,836->0,876, ancora sotto la soglia di comfort
-    # ma piu' vicino. Nota onesta: raichu_14 stesso resta nell'universo (24°
-    # percentile della sua coorte, sopra la soglia conservativa del 10°) - il
-    # filtro riduce il problema, non lo elimina caso per caso.
-    # AGGIORNAMENTO 3 (l'utente ha verificato un prezzo reale - Mantine #64 a
-    # 11,48EUR Grade9, quando la sola gradazione PSA/CGC costa piu' di cosi'
-    # anche nella fascia bulk): trovato un BUG, non solo un filtro mancante -
-    # get_singles_backtest_results() qui sotto filtrava correttamente
-    # data_quality="thin_unreliable", ma scripts/generate_singles_signal.py
-    # (che genera le liste BUY/alternative/avoid REALMENTE mostrate) non
-    # filtrava MAI nulla: 2/15 carte BUY e 11/107 alternative erano gia'
-    # flaggate come dato inattendibile, ma proposte come acquisto. Corretto
-    # (liquidity_filter.py::liquid_singles_ids, ora usato ovunque). Aggiunto
-    # anche un pavimento di costo di gradazione (MIN_SINGLES_MEDIAN_PRICE_EUR
-    # = 20EUR, stima ragionata non un listino verificato): 216/869 carte
-    # (25%, di cui 208 "random_control" - campione casuale per testare
-    # survivorship bias, non scelte come investimento) avevano un prezzo
-    # Grade9 mediano storico sotto il costo minimo reale di farle gradare -
-    # l'intera "sottovalutazione" era un artefatto della regressione
-    # log-lineare compressa vicino allo zero. Testato
-    # (scripts/grading_cost_floor_test.py): escluderle NON peggiora l'edge
-    # (Sharpe 1,57->1,58, DSR migliora leggermente nonostante +3 trial nel
-    # conteggio onesto) - coerente con l'ipotesi che non fossero alfa reale.
-    # AGGIORNAMENTO 4 (l'utente: "Vedo ancora Sandslash #42, che e' sotto il
-    # prezzo da gradazione"): BUG nel pavimento stesso - usava la mediana su
-    # TUTTA la storia della carta, che una carta scesa e rimasta bassa per
-    # mesi puo' superare grazie a prezzi vecchi piu' alti (Sandslash: mediana
-    # storica 20,32EUR, ma sceso a ~14EUR da 7 mesi consecutivi - passava il
-    # filtro nonostante il prezzo reale di oggi sia sotto soglia). Non isolato:
-    # altre 9 carte con lo stesso problema. Corretto usando la mediana sui
-    # SOLI ultimi 3 mesi (stessa finestra di freschezza del ribilanciamento
-    # in produzione) invece di tutta la storia - universo 653->675 (rimuove
-    # le carte scese e rimaste basse, riammette quelle genuinamente risalite
-    # sopra soglia di recente, es. Lombre #34). Sharpe 1,58->1,52, DSR
-    # 0,878->0,850 - piccolo calo onesto, il costo naturale di una carta reale
-    # in meno erroneamente inclusa, non un peggioramento del fattore stesso.
-    # AGGIORNAMENTO 5 (richiesto dall'utente: "ricostruisci i dati... testaci sopra
-    # strategie... includi i miglioramenti in produzione"): campione di controllo
-    # casuale ampliato 6x (discover_random_control_singles.py --per-set 30, per
-    # risolvere la contaminazione 94%/6% trovata testando la rarita' premium - vedi
-    # rarity_tier_factor.py) e pannelli prezzo ricostruiti per l'universo intero
-    # (3.207 item). Universo singole 675->1.085. Headline Sharpe 1,52->2,05, DSR
-    # 0,850->0,981 - MA verificato (scripts/max_quantity_retest_expanded_universe.py)
-    # che il salto NON e' un miglioramento reale: viene quasi interamente dal poter
-    # comprare in blocco molte piu' carte comuni economiche (il campione ampliato
-    # pesca uniformemente su ogni carta di un set, la maggioranza comuni) - lo stesso
-    # limite gia' noto (scripts/max_quantity_per_trade_test.py) ma AMPLIFICATO. A
-    # tetto di quantita' realistico (1-2 copie per acquisto, il caso normale per
-    # slab gradati) il DSR resta 0,028-0,346 - INVARIATO O PEGGIORE di prima
-    # (0,044-0,371), non migliorato. L'headline resta la metodologia standard usata
-    # ovunque in questo progetto (nessun tetto), ma il divario tra teorico e
-    # realizzabile si e' allargato, non ridotto, con piu' dati - vedi il caveat
-    # STRATEGIA UNIFICATA PRODUZIONE:
-    # Optimum vincolato verificato empiricamente in scripts/dac7_turnover_search.py:
-    # rebalance_every_months=3, max_positions=20.
-    # Unifica la modalita' standard e la conformita' DAC7 (< 30 vendite annue):
-    # Sharpe 2.39 (DSR 0.999), CAGR +67.68%, MaxDD -9.70%, 28.6 vendite/anno reali.
-    # BUG TROVATO (2026-09-29, richiesta esplicita dell'utente "verifica che le
-    # variabili della strategia siano ottimizzate/corrette"): dac7_turnover_search.py
-    # calcolava il DSR con n_trials = sola griglia locale (24), non il conteggio
-    # CUMULATIVO di questa stessa linea di ricerca (62 trial gia' spesi prima -
-    # vedi poke_quant/engine/strategies/scarcity_value_factor.py). Corretto: 62+24=86
-    # trial totali. Impatto pratico minimo (Sharpe 2,37 su 68 mesi e' quasi
-    # insensibile al conteggio: DSR 0,999->0,995) - resta sopra la soglia di
-    # comfort 0,90-0,95, la conclusione non cambia.
-    "dsr_own_grid": 0.999, "dsr_full_session": 0.995, "n_trials_full_session": 86,
-    "pbo": 0.014, "sharpe": 2.39, "cagr": 67.68, "max_dd": -9.70,
-    "h1_sharpe": 1.15, "h2_sharpe": 4.10,
-}
-VALIDATED_BLEND = {"sharpe": 2.94, "cagr": 41.64, "max_dd": -5.42}
+# Vantaggio lordo a 3 mesi del fattore scarsita' sul campione casuale (t di Newey-West).
+AUDIT_SINGLES = {"hindsight": 8.4, "hindsight_t": 8.6, "pit": 0.8, "pit_t": 0.7}
 
 st.set_page_config(page_title="PokeQuant — TS Momentum", page_icon="⚡", layout="wide")
 
@@ -427,7 +329,7 @@ def get_backtest_results():
     sealed_ids = liquid_sealed_ids(metadata, prices_full)
     meta_sub = {k: v for k, v in metadata.items() if k in sealed_ids}
     prices_sub = prices_full[sealed_ids]
-    strat = TimeSeriesMomentumStrategy(prices_sub, lookback_months=12, max_price_msrp_ratio=MAX_PRICE_TO_MSRP_RATIO)
+    strat = TimeSeriesMomentumStrategy(prices_sub, lookback_months=12, exit_threshold=EXIT_THRESHOLD, max_price_msrp_ratio=MAX_PRICE_TO_MSRP_RATIO)
     bt = Backtester(strat, prices_sub, meta_sub, initial_cash=10000.0, platform="cardmarket",
                      apply_liquidity_slippage=True, apply_holding_cost=True, apply_buy_side_shipping=True)
     res = bt.run()
@@ -554,6 +456,8 @@ def get_box_singles_split():
     (trovato in audit generale, 2026-09-29: questa funzione e' scripts/
     update_monthly_cache.py reimplementavano la stessa formula in due punti
     indipendenti, a rischio di divergere silenziosamente)."""
+    if not SINGLES_VALIDATED:
+        return 1.0, 0.0
     cached = load_precomputed_dashboard_data()
     # Solo cache calcolate sul capitale investito (vedi
     # position_sizing.invested_capital_split): quelle vecchie usavano la vol
@@ -980,7 +884,7 @@ def main():
     n_buy = sum(1 for r in sig_rows if r["signal"] == "BUY/HOLD")
     n_sell = sum(1 for r in sig_rows if r["signal"] == "AVOID/SELL")
     n_excessive = sum(1 for r in sig_rows if "PREZZO ECCESSIVO" in r["signal"])
-    n_verify = len(sig_rows) - n_buy - n_sell - n_excessive
+    n_verify = sum(1 for r in sig_rows if "VERIFICARE" in r["signal"])
     # Split box/singole per inverse-vol (risk parity), non piu' 50/50 hardcoded -
     # vedi docstring di get_box_singles_split() e scripts/box_singles_split_optimization.py.
     w_box, w_singles = get_box_singles_split()
@@ -1008,10 +912,10 @@ def main():
     <div class="nav-header">
         <div>
             <span class="nav-title">⚡ PokeQuant</span>
-            <span style="color:#64748b; font-size:12px; margin-left:8px;">Blend {w_box*100:.0f}/{w_singles*100:.0f} · Box Sigillati (TS Momentum) + Singole (Fattore Scarsità)</span>
+            <span style="color:#64748b; font-size:12px; margin-left:8px;">Box sigillati · singole solo in osservazione</span>
         </div>
         <div>
-            <span class="pill-tag pill-blue">Blend Sharpe {VALIDATED_BLEND['sharpe']:.2f}</span>
+            <span class="pill-tag pill-blue">Sharpe corretto {AUDIT_BOX['sharpe_lo']:.2f}</span>
             <span class="pill-tag pill-blue">Segnale {latest_date[:7]}</span>
             {_staleness_pill}
         </div>
@@ -1020,11 +924,11 @@ def main():
 
     with st.expander("📋 Come si usa, in pratica", expanded=False):
         st.markdown(f"""
-1. **Ogni mese**, consulta le liste 🟢 verdi (Box, poi Singole) già filtrate e pronte all'uso.
+1. **Ogni mese**, consulta la lista 🟢 dei box. Le singole sono solo da osservare: non comprarle in base a questa pagina.
 2. **Cardmarket**: clicca "Verifica su Cardmarket", verifica la corrispondenza esatta del set **[Set]** e resta **sotto il prezzo massimo per edge**.
 3. **Pezzi indicati**: rispetta "→ N pz." — per singole alternative o budget rimanente, consulta la panchina.
 4. **Target Grado & Pop**: punta al grado indicato nel badge (PSA 10 moderno, PSA 9 vintage/mid-era); verifica il badge di pressione demografica per le alternative minori.
-5. **Capitale**: ripartito {w_box*100:.0f}/{w_singles*100:.0f} box/singole in risk parity. Registra sempre gli acquisti/esiti per calibrare il modello.
+5. **Vendita**: solo quando un box compare tra le uscite (12 mesi a -15% o peggio). Registra sempre acquisti ed esiti.
         """)
 
     # --- SIDEBAR: capitale + conformità DAC7 ---
@@ -1032,11 +936,8 @@ def main():
         st.markdown("### 💰 Capitale")
         capital = st.number_input("Capitale dedicato (€)", min_value=100.0, max_value=1_000_000.0,
                                    value=10000.0, step=500.0)
-        st.caption(f"{w_box*100:.0f}% box sigillati, {w_singles*100:.0f}% singole (fattore scarsità, risk "
-                   "parity — non più un 50/50 fisso) — le due strategie hanno "
-                   "correlazione bassa (0,37): il blend porta Sharpe 1,38→1,90 e MaxDD -11,1%→-7,01% "
-                   "rispetto al solo box (stesso periodo comune, frizioni incluse). Cap 12% del capitale per "
-                   "singola posizione dentro ciascuna metà, box pesato per età (0,4x sotto i 18 mesi, 1,0x dopo).")
+        st.caption(f"{w_box*100:.0f}% box sigillati, {w_singles*100:.0f}% singole (fattore non validato). Massimo 12% "
+                   "del capitale per posizione, box pesato per età (0,4x sotto i 18 mesi, 1,0x dopo).")
 
         # --- COMPLIANCE (Fase 3: raggruppati - Import USA e DAC7 sono entrambi
         # "costi/limiti esterni al modello", prima separati da due blocchi di
@@ -1065,9 +966,8 @@ def main():
         with st.expander("ℹ️ Dettagli — DAC7"):
             st.caption("Direttiva UE DAC7: sopra 2.000€ di incasso lordo o 30 vendite annue, "
                        "le piattaforme come Cardmarket/eBay segnalano il profilo alle autorità fiscali. "
-                       "La strategia PokeQuant sulle singole opera già nativamente all'optimum vincolato "
-                       "di 20 posizioni (~28 vendite/anno, Sharpe 2.39), rimanendo strutturalmente "
-                       "sotto le 30 vendite annue. Questo toggle limita il capitale allocato per restare "
+                       "È una segnalazione, non una tassa: le plusvalenze possono essere imponibili anche "
+                       "sotto soglia, chiedi a un commercialista. Questo toggle limita il capitale allocato per restare "
                        "anche sotto il tetto monetario dei 2.000€/anno di vendite stimate.")
         # Verificato in audit generale (2026-09-29): NON un residuo morto - le
         # config "produzione" e "DAC7" per le singole sono state unificate a
@@ -1111,7 +1011,7 @@ def main():
                 st.success(f"✅ ~{total_trades_yr:.0f} vendite/anno, ~{eur_yr_at_capital:,.0f}€/anno stimati — sotto soglia.")
             st.caption(f"Capitale massimo sicuro stimato: **{safe_max_capital:,.0f}€** totali "
                        f"({w_box*100:.0f}%/{w_singles*100:.0f}% box/singole, risk parity). "
-                       "Strategia singole unificata: max 20 posizioni (optimum vincolato, Sharpe 2.39).")
+                       "Le singole non ricevono capitale.")
         else:
             if over_volume:
                 st.info(f"ℹ️ Limite volume disattivato: a {capital:,.0f}€ si stimano ~{eur_yr_at_capital:,.0f}€/anno di incassi "
@@ -1221,8 +1121,7 @@ def main():
                    "scripts/jp_pilot_validation.py). Questa vista sarà sempre vuota.")
 
     with st.expander("ℹ️ Dettagli — gerarchia a 3 Tier, lotto indivisibile, capitale sequenziale"):
-        st.caption("\"Massimo\" è la spesa TOTALE oltre la quale il modello considera il box fuori dal range "
-                   "prezzo/MSRP validato (21,6x) — confronta oggetto + spedizione reali dell'inserzione contro questo valore.\n\n"
+        st.caption("\"Massimo\" è la spesa TOTALE da non superare: prezzo guida +15% (e mai oltre 21,6x il prezzo di listino) — confronta oggetto + spedizione reali dell'inserzione contro questo valore.\n\n"
                    "**Architettura a 3 Tier**:\n"
                    "- **Tier 1 (Core Conviction)**: I top 5-8 box a più alto momentum (<500€) che assorbono la cassa mensile "
                    "rispettando i vincoli di portafoglio.\n"
@@ -1309,10 +1208,10 @@ def main():
             else:
                 st.markdown(f"""
                 <div class="kpi-grid">
-                    <div class="kpi-card"><div class="kpi-label">Budget Box ({w_box*100:.0f}%)</div><div class="kpi-value">{box_capital_half:,.0f} €</div><div class="kpi-sub">Capitale risk-parity</div></div>
+                    <div class="kpi-card"><div class="kpi-label">Budget Box ({w_box*100:.0f}%)</div><div class="kpi-value">{box_capital_half:,.0f} €</div><div class="kpi-sub">Quota del capitale</div></div>
                     <div class="kpi-card"><div class="kpi-label">Spesa Reale Stimata</div><div class="kpi-value" style="color:#10b981;">{_total_real_spend:,.0f} €</div><div class="kpi-sub kpi-sub-emerald">{_total_real_spend/box_capital_half*100:.1f}% del budget box</div></div>
                     <div class="kpi-card"><div class="kpi-label">Box Core Acquistabili</div><div class="kpi-value">{len(executable_alloc)} / {len(core_rows)}</div><div class="kpi-sub">Rispettano tetto 35%</div></div>
-                    <div class="kpi-card"><div class="kpi-label">Liquidità Residua</div><div class="kpi-value">{max(0.0, box_capital_half - _total_real_spend):,.0f} €</div><div class="kpi-sub">Cassa pronta o per singole</div></div>
+                    <div class="kpi-card"><div class="kpi-label">Liquidità Residua</div><div class="kpi-value">{max(0.0, box_capital_half - _total_real_spend):,.0f} €</div><div class="kpi-sub">Cassa pronta</div></div>
                 </div>
                 """, unsafe_allow_html=True)
 
@@ -1372,7 +1271,7 @@ def main():
         sell_rows = all_sell_rows
 
     if sell_rows:
-        st.markdown('<div class="section-title">🔴 Uscite (momentum invertito)</div>', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">🔴 Uscite (12 mesi a -15% o peggio)</div>', unsafe_allow_html=True)
         prefetch_product_images([
             (metadata.get(r["item_id"], {}).get("game_slug"), metadata.get(r["item_id"], {}).get("item_slug"))
             for r in sell_rows
@@ -1395,6 +1294,13 @@ def main():
                 st.plotly_chart(chart, use_container_width=True,
                                  config={"displayModeBar": False, "scrollZoom": False, "staticPlot": False, "doubleClick": False},
                                  key=f"chart_sell_{r['item_id']}")
+
+    hold_rows = [r for r in sig_rows if r["signal"] == HOLD_SIGNAL
+                 and selected_box_franchise in ("Tutti i Segmenti", get_box_franchise_label(r, metadata))]
+    if hold_rows:
+        st.markdown('<div class="section-title">🟡 Tieni se ce l\'hai, non comprare</div>', unsafe_allow_html=True)
+        for r in hold_rows:
+            st.markdown(f"- **{r['name']}** — {r['trailing_12m_return_pct']:+.0f}% (12m), {r['current_price_eur']:.0f}€ (PriceCharting)")
 
     all_excessive_rows = [r for r in sig_rows if "PREZZO ECCESSIVO" in r["signal"]]
     if selected_box_franchise != "Tutti i Segmenti":
@@ -1430,11 +1336,14 @@ def main():
                                      key=f"chart_verify_{r['item_id']}")
 
     # --- AZIONE: SINGOLE — FATTORE SCARSITÀ (50% del capitale) ---
-    st.markdown(f'<div class="section-title">🃏 Singole da comprare — Fattore Scarsità, {w_singles*100:.0f}% del capitale ({capital*w_singles:,.0f}€)</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="section-title">🔬 Singole — solo osservazione, nessun capitale</div>', unsafe_allow_html=True)
+    if not SINGLES_VALIDATED:
+        st.error(f"Non comprare da questa lista: senza informazioni dal futuro il vantaggio a 3 mesi scende da "
+                 f"+{AUDIT_SINGLES['hindsight']:.1f}% a +{AUDIT_SINGLES['pit']:.1f}%, prima dei costi (audit 22/12/2026).")
     st.caption("Verifica sempre set e lingua esatti su Cardmarket (**[Set]** nel badge). Resta sotto il prezzo **massimo per edge**. "
                "Preferisci slab **PSA** (o BGS/CGC). Per alternative minori, controlla il Pop Pressure badge.")
     with st.expander("ℹ️ Strategia, edge, compagnie di gradazione e limiti di modello"):
-        st.caption("**Strategia**: optimum validato a 20 posizioni (Sharpe 2.39, CAGR +67.7%, MaxDD -9.7%), "
+        st.caption("**Strategia**: fino a 20 posizioni, "
                    "target di gradazione calibrato per era (PSA 10 su Moderno, PSA 9 su Vintage/Mid-Era).")
         st.caption("• **Massimo per Edge**: spesa totale massima (inclusa spedizione) oltre la quale l'edge netto statistico viene eroso dalle fee.\n\n"
                    "• **Compagnie di Gradazione**: consigliate PSA, poi BGS, CGC e SGC (alta liquidità internazionale). Evita enti regionali senza riconoscimento globale (GRAAD, TAG, ACE) salvo forti sconti.\n\n"
@@ -1488,8 +1397,8 @@ def main():
         with tab_s_core:
             st.markdown(f"""
             <div class="kpi-grid">
-                <div class="kpi-card"><div class="kpi-label">Budget Singole ({w_singles*100:.0f}%)</div><div class="kpi-value">{singles_budget_half:,.0f} €</div><div class="kpi-sub">Capitale risk-parity</div></div>
-                <div class="kpi-card"><div class="kpi-label">Quota Focus (Top 8)</div><div class="kpi-value" style="color:#10b981;">{alloc_core_focus:,.0f} € / carta</div><div class="kpi-sub kpi-sub-emerald">Concentrazione raccomandata</div></div>
+                <div class="kpi-card"><div class="kpi-label">Budget Singole ({w_singles*100:.0f}%)</div><div class="kpi-value">{singles_budget_half:,.0f} €</div><div class="kpi-sub">Quota del capitale</div></div>
+                <div class="kpi-card"><div class="kpi-label">Quota Focus (Top 8)</div><div class="kpi-value" style="color:#10b981;">{alloc_core_focus:,.0f} € / carta</div><div class="kpi-sub kpi-sub-emerald">Solo osservazione</div></div>
                 <div class="kpi-card"><div class="kpi-label">Quota Standard ({len(singles_allocation)} pos.)</div><div class="kpi-value">{alloc_full_dist:,.0f} € / carta</div><div class="kpi-sub">Distribuzione uniforme</div></div>
                 <div class="kpi-card"><div class="kpi-label">Carte Core</div><div class="kpi-value">{len(core_singles)}</div><div class="kpi-sub">Top decile residui</div></div>
             </div>
@@ -2519,53 +2428,23 @@ def main():
 
     st.markdown('<div class="section-title">📊 Validazione & Storico</div>', unsafe_allow_html=True)
     st.caption("Metriche di validazione, indici di mercato e giornale trade completo — contesto/audit, non un'azione da compiere ora. Tutto qui sotto è chiuso di default.")
-    # --- METRICHE VALIDATE (box, singole, blend) — contesto/audit, non un'azione settimanale: chiuso di default ---
-    with st.expander(
-        f"📊 Metriche di validazione — Blend Sharpe {VALIDATED_BLEND['sharpe']:.2f} · "
-        f"Box Sharpe {VALIDATED_BOX['sharpe']:.2f} (DSR sotto soglia) · Singole Sharpe {VALIDATED_SINGLES['sharpe']:.2f} (DSR nominale sopra soglia — ⚠️ vedi caveat quantità)"
-    ):
-        st.caption("Numeri fissi da `scripts/optimize_and_falsify.py` e `scripts/dac7_turnover_search.py` — "
-                   "non ricalcolati a ogni refresh. Rivalidare ogni 6 mesi.")
+    # --- METRICHE DELL'AUDIT — contesto, chiuso di default ---
+    with st.expander(f"📊 Quanto è affidabile — box CAGR +{AUDIT_BOX['cagr']:.0f}% con costi realistici, vantaggio sul compra e tieni non dimostrato"):
         st.warning(
-            f"**Box**: DSR {VALIDATED_BOX['dsr_full_session']:.3f} — **sotto** soglia comfort 0,90-0,95. "
-            f"**Singole**: DSR {VALIDATED_SINGLES['dsr_full_session']:.3f} è nominale **sopra** soglia, ma gonfiato "
-            f"dall'assunzione di molte copie/trade — a un tetto realistico (1-2 copie) scende a 0,028-0,346, "
-            f"**sotto** soglia come il box. Non trattare 0,981 come validazione pulita — vedi caveat \"→ N pz.\" "
-            f"nella sezione singole BUY."
-        )
-        st.caption(f"Griglia originale box: {VALIDATED_BOX['dsr_own_grid']:.3f} ({VALIDATED_BOX['n_trials_full_session']} trial). "
-                   f"Singole: {VALIDATED_SINGLES['n_trials_full_session']} trial. Storico completo: "
-                   "`scripts/dsr_session_audit.py`, `scripts/max_quantity_retest_expanded_universe.py`.")
-        st.markdown('<div class="section-desc"><strong>📦 Box sigillati — TS Momentum</strong></div>', unsafe_allow_html=True)
+            "**Box**: il rendimento viene quasi tutto dal rialzo del mercato 2025, non dalla regola. "
+            f"Fino a dicembre 2024 il CAGR era +{AUDIT_BOX['to_2024_cagr']:.1f}%. "
+            f"**Singole**: vantaggio a 3 mesi +{AUDIT_SINGLES['hindsight']:.1f}% scegliendo le carte col senno di poi, "
+            f"+{AUDIT_SINGLES['pit']:.1f}% (t {AUDIT_SINGLES['pit_t']:.1f}) senza: nessun capitale assegnato.")
         st.markdown(f"""
         <div class="kpi-grid">
-            <div class="kpi-card"><div class="kpi-label">DSR (sessione intera)</div><div class="kpi-value">{VALIDATED_BOX['dsr_full_session']:.3f}</div><div class="kpi-sub kpi-sub-amber">Sotto soglia · griglia propria: {VALIDATED_BOX['dsr_own_grid']:.3f}</div></div>
-            <div class="kpi-card"><div class="kpi-label">Sharpe</div><div class="kpi-value">{VALIDATED_BOX['sharpe']:.2f}</div><div class="kpi-sub kpi-sub-emerald">CAGR +{VALIDATED_BOX['cagr']:.1f}%</div></div>
-            <div class="kpi-card"><div class="kpi-label">PBO (8 split)</div><div class="kpi-value">{VALIDATED_BOX['pbo']*100:.1f}%</div><div class="kpi-sub kpi-sub-amber">Sopra fascia comfort (&lt;20-25%)</div></div>
-            <div class="kpi-card"><div class="kpi-label">Max Drawdown</div><div class="kpi-value">{VALIDATED_BOX['max_dd']:.1f}%</div><div class="kpi-sub kpi-sub-emerald">Bootstrap P(&gt;0)={VALIDATED_BOX['bootstrap_cagr_p_pos']}%</div></div>
-            <div class="kpi-card"><div class="kpi-label">Walk-forward H1</div><div class="kpi-value">{VALIDATED_BOX['h1_sharpe']:.2f}</div><div class="kpi-sub kpi-sub-amber">Sharpe 2020-12→2023-10</div></div>
-            <div class="kpi-card"><div class="kpi-label">Walk-forward H2</div><div class="kpi-value">{VALIDATED_BOX['h2_sharpe']:.2f}</div><div class="kpi-sub kpi-sub-emerald">Sharpe 2023-11→2026-09</div></div>
+            <div class="kpi-card"><div class="kpi-label">CAGR box</div><div class="kpi-value">+{AUDIT_BOX['cagr']:.1f}%</div><div class="kpi-sub kpi-sub-amber">Caso prudente (5° perc.): +{AUDIT_BOX['cagr_p5']:.0f}%</div></div>
+            <div class="kpi-card"><div class="kpi-label">Compra e tieni</div><div class="kpi-value">+{AUDIT_BOX['hold_cagr']:.1f}%</div><div class="kpi-sub kpi-sub-amber">Sharpe {AUDIT_BOX['hold_sharpe_lo']:.2f} · MaxDD {AUDIT_BOX['hold_max_dd']:.1f}%</div></div>
+            <div class="kpi-card"><div class="kpi-label">Sharpe corretto</div><div class="kpi-value">{AUDIT_BOX['sharpe_lo']:.2f}</div><div class="kpi-sub kpi-sub-amber">DSR {AUDIT_BOX['dsr_lo']:.2f} su {AUDIT_BOX['n_trials']} prove (soglia 0,90)</div></div>
+            <div class="kpi-card"><div class="kpi-label">Max Drawdown</div><div class="kpi-value">{AUDIT_BOX['max_dd']:.1f}%</div></div>
+            <div class="kpi-card"><div class="kpi-label">24 mesi, mediana avvii</div><div class="kpi-value">+{AUDIT_BOX['start_median']:.0f}%</div><div class="kpi-sub kpi-sub-amber">annuo · {AUDIT_BOX['start_loss_pct']}% degli avvii in perdita</div></div>
         </div>
         """, unsafe_allow_html=True)
-        st.markdown('<div class="section-desc"><strong>🃏 Singole — Fattore Scarsità (log-prezzo ~ scarsità continua + controlli)</strong></div>', unsafe_allow_html=True)
-        st.markdown(f"""
-        <div class="kpi-grid">
-            <div class="kpi-card"><div class="kpi-label">DSR (sessione intera)</div><div class="kpi-value">{VALIDATED_SINGLES['dsr_full_session']:.3f}</div><div class="kpi-sub kpi-sub-amber">⚠️ Gonfiato dal tetto di quantità — a 1-2 copie: 0,03-0,35</div></div>
-            <div class="kpi-card"><div class="kpi-label">Sharpe</div><div class="kpi-value">{VALIDATED_SINGLES['sharpe']:.2f}</div><div class="kpi-sub kpi-sub-emerald">CAGR +{VALIDATED_SINGLES['cagr']:.1f}%</div></div>
-            <div class="kpi-card"><div class="kpi-label">PBO (8 split)</div><div class="kpi-value">{VALIDATED_SINGLES['pbo']*100:.1f}%</div><div class="kpi-sub kpi-sub-emerald">Molto stabile</div></div>
-            <div class="kpi-card"><div class="kpi-label">Max Drawdown</div><div class="kpi-value">{VALIDATED_SINGLES['max_dd']:.1f}%</div></div>
-            <div class="kpi-card"><div class="kpi-label">Walk-forward H1</div><div class="kpi-value">{VALIDATED_SINGLES['h1_sharpe']:.2f}</div><div class="kpi-sub kpi-sub-emerald">Sharpe 2021-01→2023-10</div></div>
-            <div class="kpi-card"><div class="kpi-label">Walk-forward H2</div><div class="kpi-value">{VALIDATED_SINGLES['h2_sharpe']:.2f}</div><div class="kpi-sub kpi-sub-emerald">Sharpe 2023-11→2026-09</div></div>
-        </div>
-        """, unsafe_allow_html=True)
-        st.markdown('<div class="section-desc"><strong>🔗 Blend risk-parity — correlazione 0,37 tra le due strategie</strong></div>', unsafe_allow_html=True)
-        st.markdown(f"""
-        <div class="kpi-grid">
-            <div class="kpi-card"><div class="kpi-label">Sharpe blend</div><div class="kpi-value">{VALIDATED_BLEND['sharpe']:.2f}</div><div class="kpi-sub kpi-sub-emerald">vs 1,38 box da solo (stesso periodo)</div></div>
-            <div class="kpi-card"><div class="kpi-label">CAGR blend</div><div class="kpi-value">+{VALIDATED_BLEND['cagr']:.1f}%</div></div>
-            <div class="kpi-card"><div class="kpi-label">Max Drawdown blend</div><div class="kpi-value">{VALIDATED_BLEND['max_dd']:.1f}%</div><div class="kpi-sub kpi-sub-emerald">vs -11,1% solo box</div></div>
-        </div>
-        """, unsafe_allow_html=True)
+        st.caption("Metodo, limiti e codice: cartella `audit/`. Prima delle tasse.")
 
     # --- INDICI DI MERCATO (contesto, non segnale d'ingresso) — chiuso di default ---
     with st.expander("📉 Indici di mercato (contesto)"):
@@ -2697,11 +2576,11 @@ def main():
                     st.dataframe(display_df_s.iloc[20:], use_container_width=True, hide_index=True, column_config=col_config_s)
 
         st.caption("P&L e ROI sono netti di commissione Cardmarket (5%), imballaggio (0,60€), costo di custodia e "
-                   "spedizione all'acquisto — vedi \"Metriche di validazione\" per CAGR/Sharpe/MaxDD aggregati.")
+                   "spedizione all'acquisto — i risultati aggregati sono nella sezione delle metriche, più in alto.")
 
     st.markdown("---")
-    st.caption("PokeQuant · Blend box+singole scelto per correlazione bassa (0,37), non per rendimento massimo · "
-                "box sotto soglia istituzionale dopo l'audit sull'intera sessione, singole sopra (vedi avviso in alto) · "
+    st.caption("PokeQuant · Solo box sigillati; singole in osservazione · "
+                "vantaggio statistico non dimostrato (audit 22/12/2026) · "
                 "[Runbook Italia](https://github.com/davbenx/pokequant/blob/main/OPERATIONS_ITALIA.md) · "
                 "Rivalidare con `scripts/optimize_and_falsify.py` e `scripts/scarcity_value_singles_test.py` ogni 6 mesi.")
 

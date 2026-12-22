@@ -21,6 +21,8 @@ def _setup(monkeypatch, tmp_path, n_items: int, failing: set):
 
     monkeypatch.setattr(rb, "load_metadata", lambda: meta)
     monkeypatch.setattr(rb, "load_eur_usd_series", lambda: pd.Series([1.1], index=idx[:1]))
+    monkeypatch.setattr(rb, "update_eur_usd_from_ecb", lambda: None)  # niente rete nei test
+    monkeypatch.setattr(rb, "assert_fx_fresh", lambda s: None)
     monkeypatch.setattr(rb, "load_price_matrix", lambda name="historical_prices.csv": old.copy())
     saved = {}
     monkeypatch.setattr(rb, "save_price_matrix", lambda df, name: saved.__setitem__(name, df))
@@ -85,6 +87,8 @@ def test_rebuild_carries_failed_single_into_current_month(monkeypatch, tmp_path)
     fresh = pd.Series([1.0, 2.0, 3.0], index=pd.to_datetime(["2026-10-01", "2026-11-01", "2026-12-01"]))
     monkeypatch.setattr(rb, "load_metadata", lambda: meta)
     monkeypatch.setattr(rb, "load_eur_usd_series", lambda: pd.Series([1.1], index=old_idx[:1]))
+    monkeypatch.setattr(rb, "update_eur_usd_from_ecb", lambda: None)  # niente rete nei test
+    monkeypatch.setattr(rb, "assert_fx_fresh", lambda s: None)
     monkeypatch.setattr(rb, "load_price_matrix", lambda name="historical_prices.csv": old.copy())
     saved = {}
     monkeypatch.setattr(rb, "save_price_matrix", lambda df, name: saved.__setitem__(name, df))

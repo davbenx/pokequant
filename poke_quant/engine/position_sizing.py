@@ -20,6 +20,11 @@ from __future__ import annotations
 
 from typing import Optional
 
+# Quota di capitale alle singole: 0 finche' il fattore non passa un test senza senno
+# di poi. Audit 2026-12-22 (audit/a_singles.py): con universo point-in-time, sul
+# campione casuale, il vantaggio lordo a 3 mesi scende da +8,3% (t 8,8) a +0,8% (t 0,7).
+SINGLES_VALIDATED = False
+
 FLOOR_MULTIPLIER = 0.4
 MATURITY_MONTHS = 18
 

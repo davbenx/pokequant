@@ -197,8 +197,7 @@ def test_app_get_backtest_results_with_cache():
 def test_app_get_box_singles_split_with_cache():
     w_box, w_singles = get_box_singles_split()
     assert round(w_box + w_singles, 2) == 1.00
-    assert 0.40 <= w_box <= 0.65
-    assert 0.35 <= w_singles <= 0.60
+    assert (w_box, w_singles) == (1.0, 0.0)  # singole non validate, audit 2026-12-22
 
 
 def test_persistent_image_cache():
